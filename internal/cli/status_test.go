@@ -175,6 +175,91 @@ func TestStatusExecutable(t *testing.T) {
 	}
 	t.Run("複数の実行ID", func(t *testing.T) { testMultipleStatusExecutable(t, executable) })
 
+	t.Run("直接指定したファイルの大文字小文字の改名", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "日本語 空白")
+		if err := os.MkdirAll(filepath.Join(dir, "src"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeStatusInput(t, dir, "Widget.ts", "export const id = 1")
+		writeStatusInput(t, dir, "other.ts", "export const other = 1")
+		store, err := record.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { store.Close() })
+		testExe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(dir, "誤った再実行")
+		args := []string{"-test.run=^TestStatusMustNotExecute$", "--", "--status-child", marker, privateStatusValue}
+		saveRun := func(label, target string) string {
+			t.Helper()
+			before, err := input.Collect(dir, []string{target})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := store.Start(label, testExe, args, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := run.Complete(0, &before, false); err != nil {
+				t.Fatal(err)
+			}
+			return run.ID()
+		}
+		fileID := saveRun("file", "src/Widget.ts")
+		mismatchID := saveRun("mismatch", "src/widget.ts")
+		dirID := saveRun("dir", "src")
+
+		// 同じフォルダー内の別ファイルを変更しても、直接指定の記録はvalidを維持する。
+		writeStatusInput(t, dir, "other.ts", "export const other = 2")
+		for _, id := range []string{fileID, mismatchID} {
+			code, stdout, stderr := invokeStatus(t, executable, dir, "status", id, "--json-changes")
+			result := decodeChanges(t, stdout)
+			if code != 0 || result.Status != "valid" || len(result.CurrentChanges) != 0 || stderr != "" {
+				t.Fatalf("別ファイル変更で直接指定が無効になりました: id=%s code=%d result=%+v stderr=%q", id, code, result, stderr)
+			}
+		}
+
+		// 大文字・小文字だけの改名後は、直接ファイル指定・初回表記違い・親ディレクトリ指定のすべてでstaleになる。
+		if err := os.Rename(filepath.Join(dir, "src/Widget.ts"), filepath.Join(dir, "src/widget.ts")); err != nil {
+			t.Fatal(err)
+		}
+		original := statusTree(t, dir)
+		for _, id := range []string{fileID, mismatchID} {
+			code, stdout, stderr := invokeStatus(t, executable, dir, "status", id, "--json-changes")
+			result := decodeChanges(t, stdout)
+			if code != 1 || result.Status != "stale" || stderr != "" || len(result.CurrentChanges) != 1 {
+				t.Fatalf("直接指定の改名判定が一致しません: id=%s code=%d result=%+v stderr=%q", id, code, result, stderr)
+			}
+			change := result.CurrentChanges[0]
+			if change.Kind != "modified" || change.Path != "src/widget.ts" || change.Before == nil || change.After == nil || change.Before.Path != "src/Widget.ts" || change.After.Path != "src/widget.ts" {
+				t.Fatalf("改名前後の名前が差分に残っていません: %+v", change)
+			}
+		}
+		code, stdout, stderr := invokeStatus(t, executable, dir, "status", dirID, "--json-changes")
+		dirResult := decodeChanges(t, stdout)
+		if code != 1 || dirResult.Status != "stale" || stderr != "" {
+			t.Fatalf("親ディレクトリ指定の改名判定が一致しません: code=%d result=%+v stderr=%q", code, dirResult, stderr)
+		}
+		foundRename := false
+		for _, change := range dirResult.CurrentChanges {
+			if change.Kind == "modified" && change.Before != nil && change.After != nil && change.Before.Path == "src/Widget.ts" && change.After.Path == "src/widget.ts" {
+				foundRename = true
+			}
+		}
+		if !foundRename {
+			t.Fatalf("親ディレクトリ指定の差分に改名が含まれていません: %+v", dirResult.CurrentChanges)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("statusが検証コマンドを再実行しました")
+		}
+		if !reflect.DeepEqual(original, statusTree(t, dir)) {
+			t.Fatal("statusが対象入力または記録を変更しました")
+		}
+	})
+
 	t.Run("状態と優先順位と読み取り専用", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, status, currentChange string

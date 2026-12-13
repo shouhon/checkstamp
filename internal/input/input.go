@@ -100,7 +100,7 @@ func collect(directory string, inputs, patterns []string, allowMissing bool) (Sn
 	excluded := make(map[string]string)
 	for _, item := range names {
 		result.Inputs = append(result.Inputs, item.name)
-		if err := collectPath(root, item.name, "", entries, excluded, matcher); err != nil {
+		if err := collectPath(root, item.name, "", true, entries, excluded, matcher); err != nil {
 			if allowMissing && errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -150,7 +150,7 @@ func normalizeInputs(inputs []string) ([]namedInput, error) {
 	return names, nil
 }
 
-func collectPath(root *os.Root, name, prefix string, entries map[string]Entry, excluded map[string]string, matcher Exclusions) error {
+func collectPath(root *os.Root, name, prefix string, resolveName bool, entries map[string]Entry, excluded map[string]string, matcher Exclusions) error {
 	// 中間の構成要素も1件ずつ検査し、リンク配下を直接指定しても拒否する。
 	first, rest, nested := strings.Cut(name, "/")
 	full := path.Join(prefix, first)
@@ -174,23 +174,36 @@ func collectPath(root *os.Root, name, prefix string, entries map[string]Entry, e
 			// 祖先が通常ファイルへ置き換わった場合、その配下の入力は削除として扱う。
 			return os.ErrNotExist
 		}
-		dir, err := workspace.OpenDir(root, first)
+		var dir *os.Root
+		actual := first
+		if resolveName {
+			dir, actual, err = workspace.OpenDirWithName(root, first)
+		} else {
+			dir, err = workspace.OpenDir(root, first)
+		}
 		if err != nil {
 			return err
 		}
 		defer dir.Close()
-		return collectPath(dir, rest, full, entries, excluded, matcher)
+		return collectPath(dir, rest, path.Join(prefix, actual), resolveName, entries, excluded, matcher)
 	}
 	key := strings.ToLower(full)
 	if _, ok := entries[key]; ok {
 		return nil
 	}
 	if info.IsDir() {
-		dir, err := workspace.OpenDir(root, first)
+		var dir *os.Root
+		actual := first
+		if resolveName && first != "." {
+			dir, actual, err = workspace.OpenDirWithName(root, first)
+		} else {
+			dir, err = workspace.OpenDir(root, first)
+		}
 		if err != nil {
 			return err
 		}
 		defer dir.Close()
+		full = path.Join(prefix, actual)
 		f, err := workspace.OpenFile(dir, ".", os.O_RDONLY, 0)
 		if err != nil {
 			return err
@@ -209,7 +222,7 @@ func collectPath(root *os.Root, name, prefix string, entries map[string]Entry, e
 				return ErrUnsupported
 			}
 			childNames[childKey] = true
-			if err := collectPath(dir, child.Name(), full, entries, excluded, matcher); err != nil {
+			if err := collectPath(dir, child.Name(), full, false, entries, excluded, matcher); err != nil {
 				// 列挙済みの項目が収集中に消えた場合も、部分的な一覧は返さない。
 				if errors.Is(err, os.ErrNotExist) {
 					return ErrRead
@@ -228,6 +241,14 @@ func collectPath(root *os.Root, name, prefix string, entries map[string]Entry, e
 		f.Close()
 		return ErrRead
 	}
+	actual := first
+	if resolveName {
+		actual, err = workspace.ActualName(f, first)
+		if err != nil {
+			f.Close()
+			return err
+		}
+	}
 	hash := sha256.New()
 	_, readErr := io.Copy(hash, f)
 	after, statErr := f.Stat()
@@ -235,7 +256,7 @@ func collectPath(root *os.Root, name, prefix string, entries map[string]Entry, e
 	if readErr != nil || statErr != nil || closeErr != nil || opened.Size() != after.Size() || !opened.ModTime().Equal(after.ModTime()) {
 		return ErrRead
 	}
-	entries[key] = Entry{Path: full, Kind: "file", SHA256: hex.EncodeToString(hash.Sum(nil))}
+	entries[key] = Entry{Path: path.Join(prefix, actual), Kind: "file", SHA256: hex.EncodeToString(hash.Sum(nil))}
 	return nil
 }
 

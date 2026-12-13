@@ -268,3 +268,134 @@ func TestCaseOnlyRenameIsDetected(t *testing.T) {
 		t.Fatalf("名前の変更を検出できません: %v", changes)
 	}
 }
+
+func TestCaseOnlyRenameDirectFileAndDirectories(t *testing.T) {
+	t.Run("直接指定したファイルの改名", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "src/Widget.ts", "export const id = 1")
+		write(t, dir, "src/other.ts", "export const other = 1")
+		before, err := input.Collect(dir, []string{"src/Widget.ts"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(before.Entries) != 1 || before.Entries[0].Path != "src/Widget.ts" {
+			t.Fatalf("収集した実名が一致しません: %+v", before.Entries)
+		}
+		// 同じディレクトリの別ファイルを変更しても、直接指定した入力の範囲は変えない。
+		write(t, dir, "src/other.ts", "export const other = 2")
+		write(t, dir, "src/added.ts", "export const added = 3")
+		unchanged, err := input.Recollect(dir, before.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changes := input.Diff(before, unchanged); len(changes) != 0 {
+			t.Fatalf("別ファイルの変更が直接指定の差分に含まれました: %+v", changes)
+		}
+		if err := os.Rename(filepath.Join(dir, "src/Widget.ts"), filepath.Join(dir, "src/widget.ts")); err != nil {
+			t.Fatal(err)
+		}
+		after, err := input.Recollect(dir, before.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes := input.Diff(before, after)
+		if len(changes) != 1 || changes[0].Kind != "modified" || changes[0].Path != "src/widget.ts" || changes[0].Before.Path != "src/Widget.ts" || changes[0].After.Path != "src/widget.ts" {
+			t.Fatalf("直接指定したファイルの改名差分が一致しません: %+v", changes)
+		}
+	})
+
+	t.Run("初回から指定表記だけが実名と違う場合", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "src/Widget.ts", "export const id = 1")
+		before, err := input.Collect(dir, []string{"src/widget.ts"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(before.Entries) != 1 || before.Entries[0].Path != "src/Widget.ts" {
+			t.Fatalf("初回収集で実名を取得できていません: %+v", before.Entries)
+		}
+		same, err := input.Recollect(dir, before.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changes := input.Diff(before, same); len(changes) != 0 {
+			t.Fatalf("改名がないのに差分が出ています: %+v", changes)
+		}
+		if err := os.Rename(filepath.Join(dir, "src/Widget.ts"), filepath.Join(dir, "src/widget.ts")); err != nil {
+			t.Fatal(err)
+		}
+		after, err := input.Recollect(dir, before.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes := input.Diff(before, after)
+		if len(changes) != 1 || changes[0].Kind != "modified" || changes[0].Before.Path != "src/Widget.ts" || changes[0].After.Path != "src/widget.ts" {
+			t.Fatalf("実名からの改名を検出できません: %+v", changes)
+		}
+	})
+
+	t.Run("親ディレクトリや中間ディレクトリの改名", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "src/Widget.ts", "export const id = 1")
+		beforeFile, err := input.Collect(dir, []string{"src/Widget.ts"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeDir, err := input.Collect(dir, []string{"src"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(dir, "src"), filepath.Join(dir, "Src")); err != nil {
+			t.Fatal(err)
+		}
+		afterFile, err := input.Recollect(dir, beforeFile.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fileChanges := input.Diff(beforeFile, afterFile)
+		if len(fileChanges) != 1 || fileChanges[0].Before.Path != "src/Widget.ts" || fileChanges[0].After.Path != "Src/Widget.ts" {
+			t.Fatalf("中間ディレクトリの改名を検出できません: %+v", fileChanges)
+		}
+		afterDir, err := input.Recollect(dir, beforeDir.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirChanges := input.Diff(beforeDir, afterDir)
+		if len(dirChanges) != 2 || dirChanges[0].Before.Path != "src" || dirChanges[0].After.Path != "Src" || dirChanges[1].Before.Path != "src/Widget.ts" || dirChanges[1].After.Path != "Src/Widget.ts" {
+			t.Fatalf("直接指定したディレクトリの改名を検出できません: %+v", dirChanges)
+		}
+	})
+
+	t.Run("重なる入力の実名統一", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "Src/Widget.ts", "export const id = 1")
+		write(t, dir, "日本語 空白/Widget.ts", "export const id = 2")
+		snapshot, err := input.Collect(dir, []string{"SRC/widget.ts", "src", "日本語 空白/widget.ts", "日本語 空白"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var paths []string
+		for _, entry := range snapshot.Entries {
+			paths = append(paths, entry.Path)
+		}
+		want := []string{"Src", "Src/Widget.ts", "日本語 空白", "日本語 空白/Widget.ts"}
+		if !reflect.DeepEqual(paths, want) {
+			t.Fatalf("重なる入力の実名一覧 = %v、期待値 = %v", paths, want)
+		}
+	})
+
+	t.Run("ハードリンクの実名", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, "Src/Alpha.txt", "同じ実体")
+		if err := os.Link(filepath.Join(dir, "Src/Alpha.txt"), filepath.Join(dir, "Src/Beta.txt")); err != nil {
+			t.Skipf("ハードリンクを作成できません: %v", err)
+		}
+		snapshot, err := input.Collect(dir, []string{"SRC/beta.txt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snapshot.Entries) != 1 || snapshot.Entries[0].Path != "Src/Beta.txt" {
+			t.Fatalf("ハードリンクの実名が一致しません: %+v", snapshot.Entries)
+		}
+	})
+}
