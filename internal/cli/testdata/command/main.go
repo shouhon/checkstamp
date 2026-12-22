@@ -22,7 +22,7 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "contract":
-		want := []string{"", "空白 日本語", `引用"符`, `末尾\`, `空白 末尾\`, "--json", "--json-summary", "--json-changes", "--exclude", "**/__pycache__/**", "--help", "-h", "--", marker}
+		want := []string{"", "空白 日本語", `引用"符`, `末尾\`, `空白 末尾\`, "--json", "--json-summary", "--json-changes", "--exclude", "**/__pycache__/**", "--inputs-from", "--quiet-on-pass", "--tail-on-fail", "--help", "-h", "--", marker}
 		dir, _ := os.Getwd()
 		if !reflect.DeepEqual(os.Args[2:], want) || dir != os.Getenv("CHECKSTAMP_TEST_DIRECTORY") || os.Getenv("CHECKSTAMP_TEST_VALUE") != marker {
 			os.Exit(91)
@@ -59,6 +59,30 @@ func main() {
 			fmt.Fprint(os.Stdout, block)
 			fmt.Fprint(os.Stderr, block)
 		}
+	case "volume-fail":
+		block := strings.Repeat("x", 32*1024) + "\n"
+		for range 256 {
+			fmt.Fprint(os.Stdout, block)
+			fmt.Fprint(os.Stderr, block)
+		}
+		fmt.Fprintln(os.Stderr, "FINAL-LINE-AFTER-16MIB")
+		os.Exit(3)
+	case "lines":
+		count, _ := strconv.Atoi(os.Args[2])
+		code, _ := strconv.Atoi(os.Args[3])
+		withSecret := len(os.Args) > 4 && os.Args[4] == "secret"
+		for i := 1; i <= count; i++ {
+			line := fmt.Sprintf("line-%04d", i)
+			if withSecret && i == count {
+				line += "-" + marker
+			}
+			if i%2 == 1 {
+				fmt.Fprintln(os.Stdout, line)
+			} else {
+				fmt.Fprintln(os.Stderr, line)
+			}
+		}
+		os.Exit(code)
 	case "tree", "tree-ignore", "tree-exit", "tree-exit-many":
 		signals := make(chan os.Signal, 2)
 		signal.Notify(signals, os.Interrupt)
@@ -84,6 +108,7 @@ func main() {
 			must(os.WriteFile(pidFile, []byte(strconv.Itoa(child.Process.Pid)), 0600))
 		}
 		must(os.WriteFile("child.pid", []byte(strconv.Itoa(os.Getpid())), 0600))
+		fmt.Fprintln(os.Stderr, "tree-started-line")
 		must(os.WriteFile("ready", []byte("準備完了"), 0600))
 		if os.Args[1] == "tree-exit" || os.Args[1] == "tree-exit-many" {
 			return

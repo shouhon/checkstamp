@@ -3,22 +3,31 @@ package cli
 const runHelpText = `checkstamp run - 検証コマンドを実行して入力の状態と結果を記録する
 
 使い方:
-  checkstamp run --label <名前> --input <対象> [--input <対象> ...] [--exclude <パターン> ...] [--json | --json-summary | --json-changes] -- <コマンド> [引数...]
+  checkstamp run --label <名前> [--inputs-from <実行ID>] [--input <対象> ...] [--exclude <パターン> ...] [--quiet-on-pass] [--tail-on-fail <行数>] [--json | --json-summary | --json-changes] -- <コマンド> [引数...]
   checkstamp run --help / -h
 
 オプション:
-  --label <名前>       必須。空でないラベル。同じラベルでも記録を上書きしません。
-  --input <対象>       必須。作業ディレクトリ内の相対パス。複数指定できます。
-  --exclude <パターン> 任意。作業ディレクトリ基準の / 区切り。複数指定できます。
-                      *・?・文字クラスと、構成要素全体の ** が使えます。
-                      明示入力自身・祖先の除外と、探索する項目のリンクは拒否します。
-  --json              入力一覧と差分を含む詳細JSONを返します。
-  --json-summary      入力一覧や差分の明細を含めず、判定・件数・問題を返します。
-  --json-changes      要約と変更の明細だけを返します。現在の差分はnullです。
+  --label <名前>          必須。空でないラベル。同じラベルでも記録を上書きしません。
+  --inputs-from <実行ID>  任意。既存の完了済み記録から入力・除外指定だけを引き継ぎます。
+                          過去の判定やハッシュは流用せず、現在の入力を再ハッシュします。
+                          --input・--exclude と併用して追加指定もできます（1回まで）。
+  --input <対象>          作業ディレクトリ内の相対パス。複数指定できます。
+                          --inputs-from を省略する場合は1件以上必須です。
+  --exclude <パターン>    任意。作業ディレクトリ基準の / 区切り。複数指定できます。
+                          *・?・文字クラスと、構成要素全体の ** が使えます。
+                          明示入力自身・祖先の除外と、探索する項目のリンクは拒否します。
+  --quiet-on-pass         任意。子が終了コード0で通常終了したとき子の出力を抑えます。
+                          失敗・中断時は末尾の既定80行（上限256KiB）を標準エラーへ表示します。
+  --tail-on-fail <行数>   任意。1～1000行。成功時に子の出力を抑え、失敗・中断時だけ
+                          末尾の指定行数（上限256KiB）を標準エラーへ表示します。
+  --json                  入力一覧と差分を含む詳細JSONを返します。
+  --json-summary          入力一覧や差分の明細を含めず、判定・件数・問題を返します。
+  --json-changes          要約と変更の明細だけを返します。現在の差分はnullです。
   JSONモードは併用・重複できません。どの表示でも詳細な記録を保存します。
 
 使用例:
   checkstamp run --label unit --input cmd --input internal --input go.mod -- go test ./...
+  checkstamp run --label lint --inputs-from <実行ID> --quiet-on-pass --json-summary -- go vet ./...
 
 -- 以降の --help・-h を含むすべての引数は、子コマンドへそのまま渡します。
 実行ファイル（.exe / .com）を直接起動します。スクリプトはpwshなどへ渡してください。

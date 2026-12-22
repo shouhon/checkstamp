@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -19,8 +21,11 @@ import (
 
 type runOptions struct {
 	label           string
+	inputsFrom      string
 	inputs, command []string
 	excludes        []string
+	quietOnPass     bool
+	tailOnFail      int
 	json            bool
 	jsonSummary     bool
 	jsonChanges     bool
@@ -69,7 +74,8 @@ func parseRun(args []string) (options runOptions, valid bool) {
 			options.jsonChanges = true
 		}
 	}
-	seenLabel, seenJSON := false, false
+	options.tailOnFail = defaultTailOnFailLines
+	seenLabel, seenInputsFrom, seenQuietOnPass, seenTailOnFail, seenJSON := false, false, false, false, false
 	for i := 0; i < len(flags); i++ {
 		switch flags[i] {
 		case "--label", "--input", "--exclude":
@@ -87,6 +93,36 @@ func parseRun(args []string) (options runOptions, valid bool) {
 			} else {
 				options.excludes = append(options.excludes, flags[i])
 			}
+		case "--inputs-from":
+			if seenInputsFrom || i+1 >= len(flags) || !validRunID(flags[i+1]) {
+				return options, false
+			}
+			i++
+			seenInputsFrom, options.inputsFrom = true, flags[i]
+		case "--quiet-on-pass":
+			if seenQuietOnPass {
+				return options, false
+			}
+			seenQuietOnPass, options.quietOnPass = true, true
+		case "--tail-on-fail":
+			if seenTailOnFail || i+1 >= len(flags) {
+				return options, false
+			}
+			i++
+			value := flags[i]
+			if value == "" {
+				return options, false
+			}
+			for _, c := range value {
+				if c < '0' || c > '9' {
+					return options, false
+				}
+			}
+			lines, err := strconv.Atoi(value)
+			if err != nil || lines < minTailOnFailLines || lines > maxTailOnFailLines {
+				return options, false
+			}
+			seenTailOnFail, options.quietOnPass, options.tailOnFail = true, true, lines
 		case "--json", "--json-summary", "--json-changes":
 			if seenJSON {
 				return options, false
@@ -96,7 +132,7 @@ func parseRun(args []string) (options runOptions, valid bool) {
 			return options, false
 		}
 	}
-	if boundary < 0 || !seenLabel || len(options.inputs) == 0 || len(options.command) == 0 || options.command[0] == "" {
+	if boundary < 0 || !seenLabel || (len(options.inputs) == 0 && !seenInputsFrom) || len(options.command) == 0 || options.command[0] == "" {
 		return options, false
 	}
 	for _, arg := range options.command {
@@ -162,9 +198,33 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(125, "working_directory_unavailable", "作業ディレクトリを確認できませんでした。")
 	}
-	before, err := input.Collect(directory, options.inputs, options.excludes...)
+	collectInputs, collectExcludes := options.inputs, options.excludes
+	inheritedCount := 0
+	if options.inputsFrom != "" {
+		if len(options.excludes) > 0 {
+			if _, err := input.NewExclusions(options.excludes); err != nil {
+				return fail(64, "invalid_arguments", inputFailureDescription(err, 0))
+			}
+		}
+		roStore, err := record.OpenReadOnly(directory)
+		if err != nil {
+			if errors.Is(err, record.ErrNoStorage) {
+				return fail(125, "inputs_from_unavailable", "--inputs-from に指定した記録を読み取れませんでした。保存先がまだ作成されていません。子プロセスは起動していません。")
+			}
+			return fail(125, "storage_unavailable", "専用の記録先を読み取り用に開けませんでした。既存の別用途の .checkstamp は利用できません。子プロセスは起動していません。")
+		}
+		source, err := roStore.Load(options.inputsFrom)
+		roStore.Close()
+		if err != nil {
+			return fail(125, "inputs_from_unavailable", inputsFromFailureDescription(err))
+		}
+		inheritedCount = len(source.Before.Inputs)
+		collectInputs = append(slices.Clone(source.Before.Inputs), options.inputs...)
+		collectExcludes = append(slices.Clone(source.Before.ExcludePatterns), options.excludes...)
+	}
+	before, err := input.Collect(directory, collectInputs, collectExcludes...)
 	if err != nil {
-		description := inputFailureDescription(err)
+		description := inputFailureDescription(err, inheritedCount)
 		if errors.Is(err, input.ErrArguments) || errors.Is(err, input.ErrExcluded) || errors.Is(err, input.ErrExcludePattern) || errors.Is(err, input.ErrInputExcluded) {
 			return fail(64, "invalid_arguments", description)
 		}
@@ -193,13 +253,42 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	result.RunID = run.ID()
 	fmt.Fprintln(stderr, "checkstamp: 実行ID:", run.ID())
-	childOut := stdout
+	childOut, childErr := stdout, stderr
 	if options.json {
 		childOut = stderr
 	}
-	child := process.Execute(executable, options.command[1:], directory, childOut, stderr, signals)
+	var tail *tailBuffer
+	if options.quietOnPass {
+		tail = newTailBuffer(options.tailOnFail, maxTailBufferBytes)
+		childOut, childErr = tail, tail
+	}
+	flushedTail := false
+	flushTail := func() {
+		if tail == nil || flushedTail {
+			return
+		}
+		flushedTail = true
+		data, truncated := tail.Tail()
+		if len(data) == 0 {
+			return
+		}
+		if truncated {
+			fmt.Fprintln(stderr, "checkstamp: 子プロセスの出力は末尾の一部だけを表示しました。")
+		}
+		if _, err := stderr.Write(data); err != nil {
+			fmt.Fprintln(stderr, "checkstamp: 子プロセスの出力を転送できませんでした。")
+			return
+		}
+		if data[len(data)-1] != '\n' {
+			fmt.Fprintln(stderr)
+		}
+	}
+	child := process.Execute(executable, options.command[1:], directory, childOut, childErr, signals)
 	// 起動できなかった場合や終了コードを取得できない場合、開始記録を成功へ置換しない。
 	if !child.Started || child.ExitCode == nil {
+		if child.Started {
+			flushTail()
+		}
 		if saved, err := store.Load(run.ID()); err == record.ErrIncomplete {
 			result = resultFromRecord(saved)
 		}
@@ -210,6 +299,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return fail(125, "child_start_or_wait_failed", "子プロセスを起動できないか、終了コードを取得できませんでした。完了記録は保存していません。")
 	}
 	if child.CleanupFailed {
+		flushTail()
 		if saved, err := store.Load(run.ID()); errors.Is(err, record.ErrIncomplete) {
 			result = resultFromRecord(saved)
 		}
@@ -242,20 +332,40 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if saveErr != nil && saved.RunID == "" {
 		result.Issues = append(result.Issues, record.Issue{Code: "record_write_failed", Description: "完了記録を保存できませんでした。"})
 	}
+	if child.Interrupted || *child.ExitCode != 0 {
+		flushTail()
+	}
 	if child.OutputFailed {
 		fmt.Fprintln(stderr, "checkstamp: 子プロセスの出力を転送できませんでした。")
 	}
 	return finish(*child.ExitCode)
 }
 
-func inputFailureDescription(err error) string {
+func inputsFromFailureDescription(err error) string {
+	switch {
+	case errors.Is(err, record.ErrIncomplete):
+		return "--inputs-from に指定した記録は未完了のため入力を引き継げません。子プロセスは起動していません。"
+	case errors.Is(err, record.ErrSchema):
+		return "--inputs-from に指定した記録の保存形式には対応していません。子プロセスは起動していません。"
+	case errors.Is(err, record.ErrCorrupt):
+		return "--inputs-from に指定した記録が破損しているため入力を引き継げません。子プロセスは起動していません。"
+	default:
+		return "--inputs-from に指定した記録を読み取れませんでした。子プロセスは起動していません。"
+	}
+}
+
+func inputFailureDescription(err error, inheritedCount int) string {
 	if errors.Is(err, input.ErrExcludePattern) {
 		return "--exclude は作業ディレクトリ基準の / 区切りで指定してください。*・?・文字クラスと、構成要素全体の ** が使えます。子プロセスは起動していません。"
 	}
 	subject := "入力"
 	var failure *input.Error
 	if errors.As(err, &failure) {
-		subject = fmt.Sprintf("%d番目の --input ", failure.Index)
+		if failure.Index <= inheritedCount {
+			subject = "--inputs-from で引き継いだ入力"
+		} else {
+			subject = fmt.Sprintf("%d番目の --input ", failure.Index-inheritedCount)
+		}
 	}
 	var reason string
 	switch {

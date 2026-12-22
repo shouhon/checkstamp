@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -159,6 +160,14 @@ func openOutput(writer io.Writer, mu *sync.Mutex) (outputStream, error) {
 	return outputStream{file: writerFile, reader: reader, owned: true, done: done}, nil
 }
 
+func sameWriter(a, b io.Writer) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	return ta == tb && ta.Comparable() && a == b
+}
+
 type lockedWriter struct {
 	writer io.Writer
 	mu     *sync.Mutex
@@ -207,11 +216,16 @@ func Execute(executable string, args []string, directory string, stdout, stderr 
 			}
 		}
 	}()
-	errout, err := openOutput(stderr, &mu)
-	if err != nil {
-		return result
+	var errout outputStream
+	if sameWriter(stdout, stderr) {
+		errout = out
+	} else {
+		errout, err = openOutput(stderr, &mu)
+		if err != nil {
+			return result
+		}
+		streams = append(streams, errout)
 	}
-	streams = append(streams, errout)
 	// 標準入力のハンドルも引き継ぐ。標準入力がない環境ではNULを渡す。
 	stdin := os.Stdin
 	if _, err := stdin.Stat(); err != nil {

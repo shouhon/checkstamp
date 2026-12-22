@@ -17,7 +17,7 @@ const helpText = `checkstamp - 検証結果と指定した入力の状態を結�
   checkstamp --version
   checkstamp list [--label <名前>] [--limit <件数>] [--json-summary]
   checkstamp status <実行ID> [<実行ID> ...] [--json | --json-summary | --json-changes]
-  checkstamp run --label <名前> --input <対象> [--input <対象> ...] [--exclude <パターン> ...] [--json | --json-summary | --json-changes] -- <コマンド> [引数...]
+  checkstamp run --label <名前> [--inputs-from <実行ID>] [--input <対象> ...] [--exclude <パターン> ...] [--quiet-on-pass] [--tail-on-fail <行数>] [--json | --json-summary | --json-changes] -- <コマンド> [引数...]
   checkstamp <run | status | list> --help / -h
 
 保存済みの実行IDを探す:
@@ -43,6 +43,8 @@ run の終了コードと出力:
   --json は子の両出力を標準エラーへ流し、標準出力へ結果JSON1件を出します。
   --json-summary は同じ出力先で、入力一覧や差分の明細を含めない短いJSON1件を出します。
   --json-changes は同じ出力先で、要約と変更の明細だけをJSON1件で返します。
+  --inputs-from <実行ID> で完了済み記録の入力・除外指定を引き継ぎ、現在の入力を再ハッシュできます。
+  --quiet-on-pass / --tail-on-fail <行数> は成功時に子の出力を抑え、失敗・中断時だけ末尾を標準エラーへ表示します。
   実行ファイル（.exe / .com）を直接起動します。スクリプトは明示的にpwshなどへ渡してください。
   Ctrl+C / Ctrl+Breakで中断を通知し、2秒後または再度の中断で子孫を終了します。
   起動後の記録失敗でも終了コードを変えません。記録の成立はstatusで確認してください。
