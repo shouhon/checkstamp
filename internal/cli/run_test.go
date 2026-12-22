@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -23,6 +24,68 @@ import (
 )
 
 const runMarker = "試験専用の非公開値"
+
+// testdata/command/main.go の contract ケースと対になる共通の検証用引数。
+var contractChildArgs = []string{
+	"contract", "", "空白 日本語", `引用"符`, `末尾\`, `空白 末尾\`,
+	"--json", "--json-summary", "--json-changes", "--exclude", "**/__pycache__/**",
+	"--inputs-from", "--quiet-on-pass", "--tail-on-fail", "--help", "-h", "--", runMarker,
+}
+
+var (
+	sharedBinOnce sync.Once
+	sharedBinDir  string
+	sharedCLI     string
+	sharedHelper  string
+	sharedBinErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedBinDir != "" {
+		_ = os.RemoveAll(sharedBinDir)
+	}
+	os.Exit(code)
+}
+
+func sharedBinaries(t *testing.T) (string, string) {
+	t.Helper()
+	sharedBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "checkstamp-cli-test-*")
+		if err != nil {
+			sharedBinErr = err
+			return
+		}
+		sharedBinDir = dir
+		sharedCLI = filepath.Join(dir, "checkstamp.exe")
+		sharedHelper = filepath.Join(dir, "検証 子.exe")
+		targets := []struct{ output, source string }{
+			{sharedCLI, "../../cmd/checkstamp"},
+			{sharedHelper, "./testdata/command"},
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, len(targets))
+		for i, target := range targets {
+			wg.Go(func() {
+				build := exec.Command("go", "build", "-mod=readonly", "-o", target.output, target.source)
+				if output, err := build.CombinedOutput(); err != nil {
+					errs[i] = fmt.Errorf("受入試験用ビルドに失敗しました(%s): %w\n%s", target.source, err, output)
+				}
+			})
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				sharedBinErr = err
+				break
+			}
+		}
+	})
+	if sharedBinErr != nil {
+		t.Fatal(sharedBinErr)
+	}
+	return sharedCLI, sharedHelper
+}
 
 type runOutput struct {
 	SchemaVersion int                `json:"schema_version"`
@@ -58,11 +121,19 @@ func runDirectory(t *testing.T) string {
 
 func invokeRun(t *testing.T, executable, dir string, args ...string) (int, string, string) {
 	t.Helper()
+	return invokeRunWithEnv(t, executable, dir, nil, args...)
+}
+
+func invokeRunWithEnv(t *testing.T, executable, dir string, extraEnv []string, args ...string) (int, string, string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, executable, args...)
 	command.WaitDelay = 3 * time.Second
 	command.Dir = dir
+	if len(extraEnv) > 0 {
+		command.Env = append(os.Environ(), extraEnv...)
+	}
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
@@ -120,14 +191,8 @@ func assertRunRecord(t *testing.T, dir string, result runOutput) record.Record {
 }
 
 func TestRunExecutable(t *testing.T) {
-	bin := t.TempDir()
-	executable, helper := filepath.Join(bin, "checkstamp.exe"), filepath.Join(bin, "検証 子.exe")
-	for _, target := range []struct{ output, source string }{{executable, "../../cmd/checkstamp"}, {helper, "./testdata/command"}} {
-		build := exec.Command("go", "build", "-mod=readonly", "-o", target.output, target.source)
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("受入試験用ビルドに失敗しました: %v\n%s", err, output)
-		}
-	}
+	t.Parallel()
+	executable, helper := sharedBinaries(t)
 	base := func(jsonOutput bool) []string {
 		args := []string{"run", "--label", "実行試験", "--input", "src"}
 		if jsonOutput {
@@ -135,25 +200,24 @@ func TestRunExecutable(t *testing.T) {
 		}
 		return append(args, "--", helper)
 	}
-	t.Run("除外と変更明細", func(t *testing.T) { testExclusionsAndChanges(t, executable, helper) })
-	t.Run("履歴一覧", func(t *testing.T) { testListExecutable(t, executable) })
-	t.Run("サブコマンドのヘルプ", func(t *testing.T) { testSubcommandHelp(t, executable) })
-	t.Run("入力引き継ぎと出力抑制", func(t *testing.T) { testReuseAndQuiet(t, executable, helper) })
+	t.Run("除外と変更明細", func(t *testing.T) { t.Parallel(); testExclusionsAndChanges(t, executable, helper) })
+	t.Run("履歴一覧", func(t *testing.T) { t.Parallel(); testListExecutable(t, executable) })
+	t.Run("サブコマンドのヘルプ", func(t *testing.T) { t.Parallel(); testSubcommandHelp(t, executable) })
+	t.Run("入力引き継ぎと出力抑制", func(t *testing.T) { t.Parallel(); testReuseAndQuiet(t, executable, helper) })
 
 	t.Run("引数と環境と作業場所と出力", func(t *testing.T) {
+		t.Parallel()
 		for _, jsonOutput := range []bool{false, true} {
 			dir := runDirectory(t)
-			t.Setenv("CHECKSTAMP_TEST_DIRECTORY", dir)
-			t.Setenv("CHECKSTAMP_TEST_VALUE", runMarker)
-			childArgs := []string{"contract", "", "空白 日本語", `引用"符`, `末尾\`, `空白 末尾\`, "--json", "--json-summary", "--json-changes", "--exclude", "**/__pycache__/**", "--inputs-from", "--quiet-on-pass", "--tail-on-fail", "--help", "-h", "--", runMarker}
-			code, stdout, stderr := invokeRun(t, executable, dir, append(base(jsonOutput), childArgs...)...)
+			env := []string{"CHECKSTAMP_TEST_DIRECTORY=" + dir, "CHECKSTAMP_TEST_VALUE=" + runMarker}
+			code, stdout, stderr := invokeRunWithEnv(t, executable, dir, env, append(base(jsonOutput), contractChildArgs...)...)
 			if code != 0 || !strings.Contains(stderr, runMarker+"-標準エラー") {
 				t.Fatalf("引数または出力の契約が成立しません: 終了コード=%d、標準エラー=%s", code, stderr)
 			}
 			if jsonOutput {
 				result := decodeRun(t, stdout)
 				saved := assertRunRecord(t, dir, result)
-				if result.Status != "valid" || saved.Conditions.WorkingDirectory != dir || saved.Conditions.Executable != helper || saved.Conditions.ArgumentsSHA256 != record.HashArguments(childArgs) || !strings.Contains(stderr, runMarker+"-標準出力") {
+				if result.Status != "valid" || saved.Conditions.WorkingDirectory != dir || saved.Conditions.Executable != helper || saved.Conditions.ArgumentsSHA256 != record.HashArguments(contractChildArgs) || !strings.Contains(stderr, runMarker+"-標準出力") {
 					t.Fatal("実行条件またはJSON時の出力先が一致しません")
 				}
 				if saved.StartedAt.Location() != time.UTC || saved.FinishedAt.Location() != time.UTC {
@@ -172,6 +236,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("終了コードを保持", func(t *testing.T) {
+		t.Parallel()
 		for _, want := range []int{0, 1, 2, 64, 125, 0xffffffff} {
 			dir := runDirectory(t)
 			code, stdout, _ := invokeRun(t, executable, dir, append(base(true), "exit", strconv.Itoa(want))...)
@@ -183,6 +248,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("実行中の差分と優先順位", func(t *testing.T) {
+		t.Parallel()
 		for _, exit := range []int{0, 2} {
 			dir := runDirectory(t)
 			code, stdout, _ := invokeRun(t, executable, dir, append(base(true), "change", strconv.Itoa(exit))...)
@@ -198,6 +264,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("起動前の拒否", func(t *testing.T) {
+		t.Parallel()
 		for _, kind := range []string{"入力なし", "範囲外", "別用途", "解決失敗", "起動不能", "暗黙のシェル禁止"} {
 			t.Run(kind, func(t *testing.T) {
 				dir := runDirectory(t)
@@ -235,6 +302,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("入力エラーの番号と原因", func(t *testing.T) {
+		t.Parallel()
 		child, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -261,7 +329,7 @@ func TestRunExecutable(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				dir := runDirectory(t)
-				t.Setenv("CHECKSTAMP_TEST_VALUE", runMarker)
+				env := []string{"CHECKSTAMP_TEST_VALUE=" + runMarker}
 				var lock syscall.Handle
 				switch tc.setup {
 				case "lock", "lock-child":
@@ -300,7 +368,7 @@ func TestRunExecutable(t *testing.T) {
 						args = append(args, flag)
 					}
 					args = append(args, "--", child, "-test.run=^TestStatusMustNotExecute$", "--", "--status-child", filepath.Join(dir, "誤った起動"), runMarker)
-					code, stdout, stderr := invokeRun(t, executable, dir, args...)
+					code, stdout, stderr := invokeRunWithEnv(t, executable, dir, env, args...)
 					prefix := strconv.Itoa(tc.index) + "番目の --input "
 					if code != tc.code || !strings.Contains(stderr, prefix) || !strings.Contains(stderr, tc.reason) || !strings.Contains(stderr, "子プロセスは起動していません") {
 						t.Fatalf("入力の番号・原因・終了コードが一致しません: %s / %d / %s", flag, code, stderr)
@@ -353,6 +421,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("保存失敗でも終了コードを保持", func(t *testing.T) {
+		t.Parallel()
 		dir := runDirectory(t)
 		code, stdout, stderr := invokeRun(t, executable, dir, append(base(true), "save-failure")...)
 		result := decodeRun(t, stdout)
@@ -371,6 +440,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("再読取失敗でも終了コードを保持", func(t *testing.T) {
+		t.Parallel()
 		dir := runDirectory(t)
 		probe := filepath.Join(dir, "リンク作成の確認")
 		if err := os.Symlink(helper, probe); err != nil {
@@ -386,29 +456,15 @@ func TestRunExecutable(t *testing.T) {
 		}
 		assertRunRecord(t, dir, result)
 	})
-	t.Run("結果出力失敗でも終了コードを保持", func(t *testing.T) {
-		dir := runDirectory(t)
-		t.Chdir(dir)
-		for _, flag := range []string{"--json", "--json-summary"} {
-			args := base(true)
-			args[5] = flag
-			var stderr bytes.Buffer
-			code := cli.Run(append(args, "exit", "64"), failingWriter{}, &stderr)
-			if code != 64 || !strings.Contains(stderr.String(), "書き込めません") || strings.Contains(stderr.String(), "検証用の非公開エラー") {
-				t.Fatal("結果出力の失敗で子の終了コードが変わったか、エラー本文が漏れています")
-			}
-		}
-	})
 	t.Run("1832ファイルでも短い要約と詳細記録を保持", func(t *testing.T) {
+		t.Parallel()
 		dir := runDirectory(t)
 		for i := 2; i < 1832; i++ {
 			writeStatusInput(t, dir, "入力-"+strconv.Itoa(i), runMarker)
 		}
-		t.Setenv("CHECKSTAMP_TEST_DIRECTORY", dir)
-		t.Setenv("CHECKSTAMP_TEST_VALUE", runMarker)
-		childArgs := []string{"contract", "", "空白 日本語", `引用"符`, `末尾\`, `空白 末尾\`, "--json", "--json-summary", "--json-changes", "--exclude", "**/__pycache__/**", "--inputs-from", "--quiet-on-pass", "--tail-on-fail", "--help", "-h", "--", runMarker}
+		env := []string{"CHECKSTAMP_TEST_DIRECTORY=" + dir, "CHECKSTAMP_TEST_VALUE=" + runMarker}
 		args := []string{"run", "--label", "要約の試験", "--input", "src", "--json-summary", "--", helper}
-		code, stdout, stderr := invokeRun(t, executable, dir, append(args, childArgs...)...)
+		code, stdout, stderr := invokeRunWithEnv(t, executable, dir, env, append(args, contractChildArgs...)...)
 		result := decodeSummary(t, stdout)
 		if code != 0 || result.Status != "valid" || result.ChildExitCode == nil || *result.ChildExitCode != 0 || result.ChangeCount == nil || *result.ChangeCount != 0 || result.CurrentChangeCount != nil || len(result.Issues) != 0 || len(stdout) > 1024 {
 			t.Fatal("大量の入力に対する実行の要約が短くないか、判定と件数が一致しません")
@@ -450,6 +506,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("要約でも実行中の差分と終了コードを保持", func(t *testing.T) {
+		t.Parallel()
 		for _, exit := range []int{0, 64} {
 			dir := runDirectory(t)
 			args := []string{"run", "--label", "要約の試験", "--input", "src", "--json-summary", "--", helper, "change", strconv.Itoa(exit)}
@@ -470,6 +527,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("要約の起動前失敗では未確認の件数をnullにする", func(t *testing.T) {
+		t.Parallel()
 		dir := runDirectory(t)
 		code, stdout, _ := invokeRun(t, executable, dir, "run", "--label", "要約の試験", "--input", runMarker, "--json-summary", "--", helper, "exit", "0")
 		result := decodeSummary(t, stdout)
@@ -478,6 +536,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("大量出力を流す", func(t *testing.T) {
+		t.Parallel()
 		dir := runDirectory(t)
 		command := exec.Command(executable, append(base(true), "volume")...)
 		command.Dir = dir
@@ -492,6 +551,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("同時実行", func(t *testing.T) {
+		t.Parallel()
 		dir := runDirectory(t)
 		store, err := record.Open(dir)
 		if err != nil {
@@ -522,6 +582,7 @@ func TestRunExecutable(t *testing.T) {
 		}
 	})
 	t.Run("中断と子孫と強制終了", func(t *testing.T) {
+		t.Parallel()
 		for _, mode := range []string{"notify", "ctrl-c", "ignore", "repeat", "early", "kill", "normal", "normal-many"} {
 			t.Run(mode, func(t *testing.T) {
 				dir := runDirectory(t)
@@ -617,6 +678,20 @@ func TestRunExecutable(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestRunOutputFailure(t *testing.T) {
+	_, helper := sharedBinaries(t)
+	dir := runDirectory(t)
+	t.Chdir(dir)
+	for _, flag := range []string{"--json", "--json-summary"} {
+		args := []string{"run", "--label", "実行試験", "--input", "src", flag, "--", helper, "exit", "64"}
+		var stderr bytes.Buffer
+		code := cli.Run(args, failingWriter{}, &stderr)
+		if code != 64 || !strings.Contains(stderr.String(), "書き込めません") || strings.Contains(stderr.String(), "検証用の非公開エラー") {
+			t.Fatal("結果出力の失敗で子の終了コードが変わったか、エラー本文が漏れています")
+		}
+	}
 }
 
 type byteCounter struct{ count int }

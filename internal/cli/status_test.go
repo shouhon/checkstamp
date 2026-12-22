@@ -168,14 +168,12 @@ func decodeStatus(t *testing.T, output string) statusOutput {
 }
 
 func TestStatusExecutable(t *testing.T) {
-	executable := filepath.Join(t.TempDir(), "checkstamp.exe")
-	build := exec.Command("go", "build", "-mod=readonly", "-o", executable, "../../cmd/checkstamp")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("受入試験用ビルドが失敗しました: %v\n%s", err, output)
-	}
-	t.Run("複数の実行ID", func(t *testing.T) { testMultipleStatusExecutable(t, executable) })
+	t.Parallel()
+	executable, _ := sharedBinaries(t)
+	t.Run("複数の実行ID", func(t *testing.T) { t.Parallel(); testMultipleStatusExecutable(t, executable) })
 
 	t.Run("直接指定したファイルの大文字小文字の改名", func(t *testing.T) {
+		t.Parallel()
 		dir := filepath.Join(t.TempDir(), "日本語 空白")
 		if err := os.MkdirAll(filepath.Join(dir, "src"), 0700); err != nil {
 			t.Fatal(err)
@@ -261,6 +259,7 @@ func TestStatusExecutable(t *testing.T) {
 	})
 
 	t.Run("状態と優先順位と読み取り専用", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name, status, currentChange string
 			exit                        int
@@ -412,6 +411,7 @@ func TestStatusExecutable(t *testing.T) {
 	})
 
 	t.Run("不成立の記録", func(t *testing.T) {
+		t.Parallel()
 		for _, kind := range []string{"未完了", "破損", "未知形式", "欠落", "キー重複", "保存先なし", "別用途の保存先", "別の作業ディレクトリ"} {
 			t.Run(kind, func(t *testing.T) {
 				dir, run, before := statusFixture(t)
@@ -476,6 +476,7 @@ func TestStatusExecutable(t *testing.T) {
 	})
 
 	t.Run("引数の検査", func(t *testing.T) {
+		t.Parallel()
 		id := strings.Repeat("a", 32)
 		for _, args := range [][]string{
 			{}, {"--json"}, {privateStatusValue}, {id, privateStatusValue}, {strings.Repeat("A", 32)},

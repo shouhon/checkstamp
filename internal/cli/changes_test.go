@@ -236,11 +236,9 @@ func testExclusionsAndChanges(t *testing.T, executable, helper string) {
 	})
 	t.Run("変更明細でも子の引数と出力先を保持", func(t *testing.T) {
 		dir := runDirectory(t)
-		t.Setenv("CHECKSTAMP_TEST_DIRECTORY", dir)
-		t.Setenv("CHECKSTAMP_TEST_VALUE", runMarker)
-		args := []string{"run", "--label", "子の引数", "--input", "src", "--json-changes", "--", helper,
-			"contract", "", "空白 日本語", `引用"符`, `末尾\`, `空白 末尾\`, "--json", "--json-summary", "--json-changes", "--exclude", "**/__pycache__/**", "--inputs-from", "--quiet-on-pass", "--tail-on-fail", "--help", "-h", "--", runMarker}
-		code, output, stderr := invokeRun(t, executable, dir, args...)
+		env := []string{"CHECKSTAMP_TEST_DIRECTORY=" + dir, "CHECKSTAMP_TEST_VALUE=" + runMarker}
+		args := append([]string{"run", "--label", "子の引数", "--input", "src", "--json-changes", "--", helper}, contractChildArgs...)
+		code, output, stderr := invokeRunWithEnv(t, executable, dir, env, args...)
 		if code != 0 || decodeChanges(t, output).Status != "valid" || !strings.Contains(stderr, runMarker+"-標準出力") || !strings.Contains(stderr, runMarker+"-標準エラー") {
 			t.Fatal("子の引数か標準出力・標準エラーの転送先が変わっています")
 		}
