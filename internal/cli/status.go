@@ -125,25 +125,18 @@ func validRunID(id string) bool {
 func checkStatus(result *statusResult) {
 	directory, err := os.Getwd()
 	if err != nil {
-		result.Issues = append(result.Issues, record.Issue{Code: "working_directory_unavailable", Description: "作業ディレクトリを確認できませんでした。"})
+		result.Issues = append(result.Issues, record.StorageIssue("working_directory_unavailable", "作業ディレクトリを確認できませんでした。", err))
 		return
 	}
 	store, err := record.OpenReadOnly(directory)
 	if err != nil {
-		result.Issues = append(result.Issues, record.Issue{Code: "storage_unavailable", Description: "専用の記録先を読み取り用に開けませんでした。同じ作業ディレクトリから実行してください。"})
+		result.Issues = append(result.Issues, record.StorageIssue("storage_unavailable", "専用の記録先を読み取り用に開けませんでした。", err))
 		return
 	}
 	defer store.Close()
 	saved, err := store.Load(result.RunID)
 	if err != nil && !errors.Is(err, record.ErrIncomplete) {
-		issue := record.Issue{Code: "record_read_failed", Description: "記録を読み取れませんでした。"}
-		switch {
-		case errors.Is(err, record.ErrCorrupt):
-			issue = record.Issue{Code: "record_corrupt", Description: "記録が破損しているか、必須情報が一致しません。"}
-		case errors.Is(err, record.ErrSchema):
-			issue = record.Issue{Code: "unsupported_schema", Description: "記録の形式の版に対応していません。"}
-		}
-		result.Issues = append(result.Issues, issue)
+		result.Issues = append(result.Issues, record.ReadIssue(err))
 		return
 	}
 	result.Label, result.RecordStatus = &saved.Label, &saved.Status

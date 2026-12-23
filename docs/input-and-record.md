@@ -50,7 +50,20 @@ M2の内部基盤、M3の `run`・`status`、M4のWindows中断処理を実装�
 
 読取では未知の形式、必須情報の欠落、未知のフィールド、重複したJSONキー、一覧・差分・判定の矛盾を拒否します。空や切断された記録は破損、形式の版が違う記録は未対応、正常な開始記録は未完了として区別します。1件64MiB以上の記録は保存・読取を拒否し、記録の破損による過大な読み込みを抑えます。
 
-読取専用の開き方は保存先を作らず、開始記録の作成も許しません。OSのエラー、入力や引数の生値、読み込んだJSONの本文を独自の診断へ転記しません。
+読み取り専用の処理では、保存先を作らず、開始記録の作成も許しません。Windowsでは作業ディレクトリを開き、[NtCreateFile](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile) の親ハンドルを指定して、直下の名前を1要素ずつ開きます。既存の項目だけを開く `FILE_OPEN` と、再解析ポイントをたどらない `FILE_OPEN_REPARSE_POINT` を使い、開いた項目の種類を検査します。要求するのは本文の読み取りまたはディレクトリの列挙、基本属性の読み取り、同期だけです。入力の収集と記録の作成・置換は引き続き `os.Root` を使います。
+
+作業ディレクトリ・`.checkstamp`・`runs` の実体を開き直したものと照合し、読み取りには照合済みのハンドルを使います。保存先未作成として空の一覧を返せるのは、作業ディレクトリ直下の `.checkstamp` が見つからないと確認した場合だけです。
+
+診断は固定の操作名・原因区分と、取得できたWindowsのエラー番号に絞ります。OSエラーの原文、入力や引数の生値、読み込んだJSONの本文を転記しません。[原因ごとの対処](../README.md#保存先へのアクセスが拒否されたとき)も参照してください。
+
+| `operation` | 確認する箇所 |
+| --- | --- |
+| `open_workdir`・`open_storage`・`open_runs` | 作業ディレクトリ・`.checkstamp`・`runs` |
+| `read_owner`・`verify_owner` | `owner` の読み取り・内容の照合 |
+| `verify_identity` | 保持していた実体と現在の実体の照合 |
+| `list_runs`・`read_record` | 記録の列挙・個別の記録の読み取り |
+| `create_storage`・`create_owner`・`create_runs` | 保存先の初期化 |
+| `create_record`・`write_record`・`replace_record` | 開始記録の作成・一時ファイルの保存・記録の置換 |
 
 ## 実行と中断
 

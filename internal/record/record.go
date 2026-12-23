@@ -49,10 +49,13 @@ type Coverage struct {
 	Unverified []string `json:"unverified"`
 }
 
-// Issue は機械判定用の識別子と、機密値を含まない固定の説明を持つ。
+// Issue は機械判定用の識別子と安全な説明を持つ。保存先の診断はCLI出力だけに付く。
 type Issue struct {
 	Code        string `json:"code"`
 	Description string `json:"description"`
+	Operation   string `json:"operation,omitempty"`
+	Cause       string `json:"cause,omitempty"`
+	OSError     uint32 `json:"os_error,omitempty"`
 }
 
 // Record は開始済みまたは完了済みの実行1件を表す。
@@ -98,18 +101,18 @@ func outcome(r Record) (string, []Issue) {
 	issues := []Issue{}
 	unknown := r.Phase != "completed" || r.After == nil
 	if r.Phase != "completed" {
-		issues = append(issues, Issue{"incomplete", "実行の完了が記録されていません。"})
+		issues = append(issues, Issue{Code: "incomplete", Description: "実行の完了が記録されていません。"})
 	} else if r.After == nil {
-		issues = append(issues, Issue{"input_read_failed", "実行後の入力を十分に読み取れませんでした。"})
+		issues = append(issues, Issue{Code: "input_read_failed", Description: "実行後の入力を十分に読み取れませんでした。"})
 	}
 	if r.Interrupted {
-		issues = append(issues, Issue{"interrupted", "中断を受けた事実を記録しました。"})
+		issues = append(issues, Issue{Code: "interrupted", Description: "中断を受けた事実を記録しました。"})
 	}
 	if r.ChildExitCode != nil && *r.ChildExitCode != 0 {
-		issues = append(issues, Issue{"child_failed", "子プロセスが0以外の終了コードで終了しました。"})
+		issues = append(issues, Issue{Code: "child_failed", Description: "子プロセスが0以外の終了コードで終了しました。"})
 	}
 	if len(r.Changes) != 0 {
-		issues = append(issues, Issue{"input_changed", "実行前後で入力が変わっています。"})
+		issues = append(issues, Issue{Code: "input_changed", Description: "実行前後で入力が変わっています。"})
 	}
 	switch {
 	case unknown:

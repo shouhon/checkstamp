@@ -73,6 +73,8 @@ status の終了コード:
 
 記録先:
   作業ディレクトリの .checkstamp/runs/<実行ID>.json
+  list と status は読み取り専用です。run には記録の作成・置換の権限が必要です。
+  保存先のエラーは issues の operation・cause・os_error（取得時）で確認できます。
   .git の管理領域と .checkstamp は入力の収集対象から除外します。
   Gitで管理する場合は、必要に応じて .gitignore に /.checkstamp/ を追加してください。
   checkstamp 自身が .gitignore を変更することはありません。

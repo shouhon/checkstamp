@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/shouhon/checkstamp/internal/input"
@@ -33,9 +34,11 @@ var ErrWriteFile = fmt.Errorf("%w: 記録ファイルへの保存に失敗しま
 
 // Store は所有確認済みの保存先。Openを除いてディレクトリの作成はしない。
 type Store struct {
-	root      *os.Root
+	root      *os.Root // 保存できる場合だけ保持する。
+	reader    *readHandle
+	working   os.FileInfo
+	storage   os.FileInfo
 	directory string
-	writable  bool
 }
 
 // Run は新規実行の保存権限を持つ。1件につき完了保存は一度だけ行う。
@@ -46,78 +49,111 @@ type Run struct {
 	completed bool
 }
 
-// Open は専用の保存先を用意する。既存の未所有ディレクトリは空でも利用しない。
-func Open(directory string) (*Store, error) {
-	return open(directory, true)
-}
-
 // OpenReadOnly は既存の専用保存先を開く。ファイルやディレクトリを作らない。
 func OpenReadOnly(directory string) (*Store, error) {
-	return open(directory, false)
-}
-
-func open(directory string, create bool) (*Store, error) {
 	absolute, err := filepath.Abs(directory)
 	if err != nil {
-		return nil, ErrRead
+		return nil, failure(ErrRead, "open_workdir", err)
+	}
+	working, err := openWorkingDirectory(absolute)
+	if err != nil {
+		return nil, failure(ErrRead, "open_workdir", err)
+	}
+	defer working.Close()
+	storage, err := openChild(working, ".checkstamp", true)
+	if err == syscall.ERROR_FILE_NOT_FOUND {
+		return nil, failure(ErrNoStorage, "open_storage", err)
+	}
+	if err != nil {
+		return nil, failure(ErrOwnership, "open_storage", err)
+	}
+	defer storage.Close()
+	owner, err := openChild(storage, ownerName, false)
+	if err != nil {
+		return nil, failure(ErrOwnership, "read_owner", err)
+	}
+	if err := verifyOwner(owner.File); err != nil {
+		return nil, err
+	}
+	runs, err := openChild(storage, "runs", true)
+	if err != nil {
+		return nil, failure(ErrOwnership, "open_runs", err)
+	}
+	return &Store{reader: runs, working: working.info, storage: storage.info, directory: absolute}, nil
+}
+
+func verifyOwner(owner *os.File) error {
+	data, readErr := io.ReadAll(io.LimitReader(owner, int64(len(ownerContent)+1)))
+	if err := errors.Join(readErr, owner.Close()); err != nil {
+		return failure(ErrOwnership, "read_owner", err)
+	}
+	if string(data) != ownerContent {
+		return failure(ErrOwnership, "verify_owner", errOwnerMismatch)
+	}
+	return nil
+}
+
+// Open は専用の保存先を用意する。既存の未所有ディレクトリは空でも利用しない。
+func Open(directory string) (*Store, error) {
+	absolute, err := filepath.Abs(directory)
+	if err != nil {
+		return nil, failure(ErrRead, "open_workdir", err)
 	}
 	working, err := os.OpenRoot(absolute)
 	if err != nil {
-		return nil, ErrRead
+		return nil, failure(ErrRead, "open_workdir", err)
 	}
 	defer working.Close()
-	created := false
-	if create {
-		err := working.Mkdir(".checkstamp", 0700)
-		if err == nil {
-			created = true
-		} else if !errors.Is(err, os.ErrExist) {
-			return nil, ErrWrite
-		}
+	err = working.Mkdir(".checkstamp", 0700)
+	created := err == nil
+	if !created && !errors.Is(err, os.ErrExist) {
+		return nil, failure(ErrWrite, "create_storage", err)
 	}
 	storage, err := workspace.OpenDir(working, ".checkstamp")
 	if err != nil {
-		if !create && errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNoStorage
-		}
-		return nil, ErrOwnership
+		return nil, failure(ErrOwnership, "open_storage", err)
 	}
 	defer storage.Close()
+	workingInfo, err := working.Stat(".")
+	if err != nil {
+		return nil, failure(ErrRead, "verify_identity", err)
+	}
+	storageInfo, err := storage.Stat(".")
+	if err != nil {
+		return nil, failure(ErrOwnership, "verify_identity", err)
+	}
 	if created {
 		f, err := workspace.OpenFile(storage, ownerName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return nil, ErrWrite
+			return nil, failure(ErrWrite, "create_owner", err)
 		}
 		_, writeErr := io.WriteString(f, ownerContent)
-		syncErr := f.Sync()
-		closeErr := f.Close()
-		if writeErr != nil || syncErr != nil || closeErr != nil {
-			return nil, ErrWrite
+		if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+			return nil, failure(ErrWrite, "create_owner", err)
 		}
 	}
 	owner, err := workspace.OpenFile(storage, ownerName, os.O_RDONLY, 0)
 	if err != nil {
-		return nil, ErrOwnership
+		return nil, failure(ErrOwnership, "read_owner", err)
 	}
-	data, readErr := io.ReadAll(io.LimitReader(owner, int64(len(ownerContent)+1)))
-	closeErr := owner.Close()
-	if readErr != nil || closeErr != nil || string(data) != ownerContent {
-		return nil, ErrOwnership
+	if err := verifyOwner(owner); err != nil {
+		return nil, err
 	}
-	if create {
-		if err := storage.Mkdir("runs", 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, ErrWrite
-		}
+	if err := storage.Mkdir("runs", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, failure(ErrWrite, "create_runs", err)
 	}
 	runs, err := workspace.OpenDir(storage, "runs")
 	if err != nil {
-		return nil, ErrOwnership
+		return nil, failure(ErrOwnership, "open_runs", err)
 	}
-	return &Store{root: runs, directory: absolute, writable: create}, nil
+	return &Store{root: runs, working: workingInfo, storage: storageInfo, directory: absolute}, nil
 }
 
 // Close は保存先のハンドルを閉じる。以降の読取・保存は失敗する。
 func (s *Store) Close() error {
+	if s.reader != nil {
+		return s.reader.Close()
+	}
 	return s.root.Close()
 }
 
@@ -131,11 +167,11 @@ func randomID() (string, error) {
 
 // Start は衝突しない実行IDで開始記録を保存する。成功してから子プロセスを起動する。
 func (s *Store) Start(label, executable string, args []string, before input.Snapshot) (*Run, error) {
-	if !s.writable {
+	if s.root == nil {
 		return nil, ErrWrite
 	}
-	if !s.atOriginalLocation() {
-		return nil, ErrWriteLocation
+	if err := s.checkLocation(ErrWriteLocation); err != nil {
+		return nil, err
 	}
 	id, err := randomID()
 	if err != nil {
@@ -159,10 +195,10 @@ func (s *Store) Start(label, executable string, args []string, before input.Snap
 	// O_EXCLでこの実行だけが使う名前を確保する。強制終了時の空ファイルも成功にはならない。
 	f, err := workspace.OpenFile(s.root, id+".json", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return nil, ErrWriteFile
+		return nil, failure(ErrWriteFile, "create_record", err)
 	}
 	if err := f.Close(); err != nil {
-		return nil, ErrWriteFile
+		return nil, failure(ErrWriteFile, "create_record", err)
 	}
 	if err := s.write(r); err != nil {
 		return nil, err
@@ -196,7 +232,7 @@ func (r *Run) Complete(exitCode int, after *input.Snapshot, interrupted bool) (R
 	}
 	if err := r.store.write(next); err != nil {
 		next.Status = "unknown"
-		next.Issues = append(next.Issues, Issue{"record_write_failed", "完了記録を保存できませんでした。"})
+		next.Issues = append(next.Issues, StorageIssue("record_write_failed", "完了記録を保存できませんでした。", err))
 		return next, err
 	}
 	r.completed = true
@@ -204,8 +240,8 @@ func (r *Run) Complete(exitCode int, after *input.Snapshot, interrupted bool) (R
 }
 
 func (s *Store) write(r Record) error {
-	if !s.atOriginalLocation() {
-		return ErrWriteLocation
+	if err := s.checkLocation(ErrWriteLocation); err != nil {
+		return err
 	}
 	data, err := json.Marshal(r)
 	if err != nil || len(data) >= maxRecordBytes {
@@ -218,37 +254,53 @@ func (s *Store) write(r Record) error {
 	name := "." + r.RunID + "-" + suffix + ".tmp"
 	f, err := workspace.OpenFile(s.root, name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return ErrWriteFile
+		return failure(ErrWriteFile, "write_record", err)
 	}
 	defer s.root.Remove(name)
 	_, writeErr := f.Write(data)
-	syncErr := f.Sync()
-	closeErr := f.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil {
-		return ErrWriteFile
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		return failure(ErrWriteFile, "write_record", err)
 	}
 	// 同じディレクトリ内で名前を置換し、読取側へ書きかけのJSONを公開しない。
 	if err := s.root.Rename(name, r.RunID+".json"); err != nil {
-		return ErrWriteFile
+		return failure(ErrWriteFile, "replace_record", err)
 	}
-	if !s.atOriginalLocation() {
-		return ErrWriteLocation
-	}
-	return nil
+	return s.checkLocation(ErrWriteLocation)
 }
 
-func (s *Store) atOriginalLocation() bool {
+// 読取・保存の都度、名前から開き直した正規の保存先と保持中の実体を照合する。
+// 読取には照合したハンドルをそのまま使い、列挙位置を別の呼出しと共有しない。
+func (s *Store) checkedRuns(kind error) (*readHandle, error) {
 	current, err := OpenReadOnly(s.directory)
 	if err != nil {
-		return false
+		return nil, failure(kind, "verify_identity", err)
 	}
-	defer current.Close()
-	held, err := s.root.Stat(".")
+	var held os.FileInfo
+	if s.reader != nil {
+		held, err = s.reader.Stat()
+	} else {
+		held, err = s.root.Stat(".")
+	}
+	if err == nil && (!os.SameFile(s.working, current.working) ||
+		!os.SameFile(s.storage, current.storage) || !os.SameFile(held, current.reader.info)) {
+		err = errIdentityMismatch
+	}
 	if err != nil {
-		return false
+		current.Close()
+		return nil, failure(kind, "verify_identity", err)
 	}
-	named, err := current.root.Stat(".")
-	return err == nil && os.SameFile(held, named)
+	return current.reader, nil
+}
+
+func (s *Store) checkLocation(kind error) error {
+	dir, err := s.checkedRuns(kind)
+	if err != nil {
+		return err
+	}
+	if err := dir.Close(); err != nil {
+		return failure(kind, "verify_identity", err)
+	}
+	return nil
 }
 
 // Load は形式・必須情報・判定の整合性を検査する。未完了時だけ記録とErrIncompleteを返す。
@@ -256,17 +308,18 @@ func (s *Store) Load(id string) (Record, error) {
 	if !validID(id) {
 		return Record{}, ErrID
 	}
-	if !s.atOriginalLocation() {
-		return Record{}, ErrRead
-	}
-	f, err := workspace.OpenFile(s.root, id+".json", os.O_RDONLY, 0)
+	dir, err := s.checkedRuns(ErrRead)
 	if err != nil {
-		return Record{}, ErrRead
+		return Record{}, err
+	}
+	f, err := openChild(dir, id+".json", false)
+	dir.Close()
+	if err != nil {
+		return Record{}, failure(ErrRead, "read_record", err)
 	}
 	data, readErr := io.ReadAll(io.LimitReader(f, maxRecordBytes))
-	closeErr := f.Close()
-	if readErr != nil || closeErr != nil {
-		return Record{}, ErrRead
+	if err := errors.Join(readErr, f.Close()); err != nil {
+		return Record{}, failure(ErrRead, "read_record", err)
 	}
 	if len(data) >= maxRecordBytes {
 		return Record{}, ErrCorrupt
@@ -319,11 +372,23 @@ func (s *Store) Load(id string) (Record, error) {
 	if err := validate(r); err != nil {
 		return Record{}, err
 	}
+	// 保存形式の問題欄は code と description だけ。出力専用の診断欄は空値でも拒否する。
+	if len(r.Issues) != 0 {
+		var issues []map[string]json.RawMessage
+		if err := json.Unmarshal(fields["issues"], &issues); err != nil {
+			return Record{}, ErrCorrupt
+		}
+		for _, issue := range issues {
+			if len(issue) != 2 || issue["code"] == nil || issue["description"] == nil {
+				return Record{}, ErrCorrupt
+			}
+		}
+	}
 	if r.RunID != id || !stringsEqualDirectory(r.Conditions.WorkingDirectory, s.directory) {
 		return Record{}, ErrCorrupt
 	}
-	if !s.atOriginalLocation() {
-		return Record{}, ErrRead
+	if err := s.checkLocation(ErrRead); err != nil {
+		return Record{}, err
 	}
 	if r.Phase != "completed" {
 		return r, ErrIncomplete

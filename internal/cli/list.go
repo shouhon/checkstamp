@@ -111,20 +111,20 @@ func runList(args []string, stdout, stderr io.Writer) int {
 func checkList(result *listResult, options listOptions) {
 	directory, err := os.Getwd()
 	if err != nil {
-		result.Issues = append(result.Issues, record.Issue{Code: "working_directory_unavailable", Description: "作業ディレクトリを確認できませんでした。"})
+		result.Issues = append(result.Issues, record.StorageIssue("working_directory_unavailable", "作業ディレクトリを確認できませんでした。", err))
 		return
 	}
 	listing := record.Listing{Runs: []record.Summary{}}
 	store, err := record.OpenReadOnly(directory)
 	if err != nil && !errors.Is(err, record.ErrNoStorage) {
-		result.Issues = append(result.Issues, record.Issue{Code: "storage_unavailable", Description: "専用の記録先を読み取り用に開けませんでした。同じ作業ディレクトリから実行してください。"})
+		result.Issues = append(result.Issues, record.StorageIssue("storage_unavailable", "専用の記録先を読み取り用に開けませんでした。", err))
 		return
 	}
 	if store != nil {
 		defer store.Close()
 		listing, err = store.List(options.label, options.limit)
 		if err != nil {
-			result.Issues = append(result.Issues, record.Issue{Code: "record_list_failed", Description: "記録の一覧を十分に読み取れませんでした。"})
+			result.Issues = append(result.Issues, record.StorageIssue("record_list_failed", "記録の一覧を十分に読み取れませんでした。", err))
 			return
 		}
 	}

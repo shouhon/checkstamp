@@ -187,6 +187,10 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		result.Issues = append(result.Issues, record.Issue{Code: issue, Description: description})
 		return finish(code)
 	}
+	storageFailure := func(code, description string, err error) int {
+		result.Issues = append(result.Issues, record.StorageIssue(code, description, err))
+		return finish(125)
+	}
 	if !valid {
 		return fail(64, "invalid_arguments", "引数が正しくありません。使い方は --help で確認してください。")
 	}
@@ -196,7 +200,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	defer signal.Stop(signals)
 	directory, err := os.Getwd()
 	if err != nil {
-		return fail(125, "working_directory_unavailable", "作業ディレクトリを確認できませんでした。")
+		return storageFailure("working_directory_unavailable", "作業ディレクトリを確認できませんでした。", err)
 	}
 	collectInputs, collectExcludes := options.inputs, options.excludes
 	inheritedCount := 0
@@ -209,14 +213,14 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		roStore, err := record.OpenReadOnly(directory)
 		if err != nil {
 			if errors.Is(err, record.ErrNoStorage) {
-				return fail(125, "inputs_from_unavailable", "--inputs-from に指定した記録を読み取れませんでした。保存先がまだ作成されていません。子プロセスは起動していません。")
+				return storageFailure("inputs_from_unavailable", "--inputs-from に指定した記録を読み取れませんでした。保存先がまだ作成されていません。子プロセスは起動していません。", err)
 			}
-			return fail(125, "storage_unavailable", "専用の記録先を読み取り用に開けませんでした。既存の別用途の .checkstamp は利用できません。子プロセスは起動していません。")
+			return storageFailure("storage_unavailable", "専用の記録先を読み取り用に開けませんでした。子プロセスは起動していません。", err)
 		}
 		source, err := roStore.Load(options.inputsFrom)
 		roStore.Close()
 		if err != nil {
-			return fail(125, "inputs_from_unavailable", inputsFromFailureDescription(err))
+			return storageFailure("inputs_from_unavailable", inputsFromFailureDescription(err), err)
 		}
 		inheritedCount = len(source.Before.Inputs)
 		collectInputs = append(slices.Clone(source.Before.Inputs), options.inputs...)
@@ -237,7 +241,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	store, err := record.Open(directory)
 	if err != nil {
-		return fail(125, "storage_unavailable", "専用の記録先を保存用に開けませんでした。既存の別用途の .checkstamp は利用できません。")
+		return storageFailure("storage_unavailable", "専用の記録先を保存用に開けませんでした。子プロセスは起動していません。", err)
 	}
 	defer store.Close()
 	run, err := store.Start(options.label, executable, options.command[1:], before)
@@ -249,7 +253,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		case errors.Is(err, record.ErrWriteFile):
 			description = "開始記録のファイルへの保存に失敗しました。"
 		}
-		return fail(125, "record_start_failed", description+"子プロセスは起動していません。")
+		return storageFailure("record_start_failed", description+"子プロセスは起動していません。", err)
 	}
 	result.RunID = run.ID()
 	fmt.Fprintln(stderr, "checkstamp: 実行ID:", run.ID())

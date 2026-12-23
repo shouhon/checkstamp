@@ -226,6 +226,69 @@ func TestCorruptAndUnknownRecordsAreRejected(t *testing.T) {
 	}
 }
 
+func TestStorageDiagnostics(t *testing.T) {
+	t.Parallel()
+	dir, store, before := setup(t)
+	run := start(t, dir, store, before)
+	if _, err := run.Complete(1, &before, false); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := record.OpenReadOnly(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	storage := filepath.Join(dir, ".checkstamp")
+	name := filepath.Join(storage, "runs", run.ID()+".json")
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := bytes.Replace(data, []byte(`"code":"child_failed"`), []byte(`"code":"child_failed","operation":""`), 1)
+	if err := os.WriteFile(name, changed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Load(run.ID()); !errors.Is(err, record.ErrCorrupt) {
+		t.Fatal("出力専用の診断欄を保存形式として受理しました")
+	}
+	if err := os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// runs 自体を新しい親に戻しても、保存先を交換した事実を見落とさない。
+	savedRuns := filepath.Join(dir, "saved-runs")
+	if err := os.Rename(filepath.Join(storage, "runs"), savedRuns); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(storage, storage+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(storage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(storage+"-old", "owner"), filepath.Join(storage, "owner")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(savedRuns, filepath.Join(storage, "runs")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = reader.Load(run.ID())
+	issue := record.ReadIssue(err)
+	if !errors.Is(err, record.ErrRead) || issue.Operation != "verify_identity" || issue.Cause != "identity_mismatch" || issue.OSError != 0 {
+		t.Fatalf("保存先の交換を検出できません: %+v", issue)
+	}
+	if _, err := store.Start("保存先の交換", filepath.Join(dir, "検証.exe"), nil, before); !errors.Is(err, record.ErrWriteLocation) {
+		t.Fatalf("交換後の保存先へ書き込もうとしています: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(storage, "owner"), []byte("非公開の内容"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = record.OpenReadOnly(dir)
+	issue = record.StorageIssue("storage_unavailable", "", err)
+	if !errors.Is(err, record.ErrOwnership) || issue.Operation != "verify_owner" || issue.Cause != "owner_mismatch" || issue.OSError != 0 || strings.Contains(issue.Description, "非公開") {
+		t.Fatalf("所有情報の不一致を安全に区別できません: %+v", issue)
+	}
+}
+
 func TestLegacyRecordsAndExclusionValidation(t *testing.T) {
 	dir, store, before := setup(t)
 	run := start(t, dir, store, before)

@@ -3,12 +3,9 @@ package record
 import (
 	"errors"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/shouhon/checkstamp/internal/workspace"
 )
 
 // Summary は保存記録を選ぶための情報。現在の入力の有効性は表さない。
@@ -33,12 +30,12 @@ type Listing struct {
 // 日時不明の記録を先に、残りは開始日時の降順、同時刻は実行IDの昇順に返す。
 func (s *Store) List(label string, limit int) (Listing, error) {
 	result := Listing{Runs: []Summary{}}
-	if limit < 1 || !s.atOriginalLocation() {
+	if limit < 1 {
 		return result, ErrRead
 	}
-	dir, err := workspace.OpenFile(s.root, ".", os.O_RDONLY, 0)
+	dir, err := s.checkedRuns(ErrRead)
 	if err != nil {
-		return result, ErrRead
+		return result, err
 	}
 	defer dir.Close()
 	for {
@@ -61,14 +58,7 @@ func (s *Store) List(label string, limit int) (Listing, error) {
 				item.Label, item.StartedAt, item.FinishedAt = &label, &started, saved.FinishedAt
 				item.RecordedStatus, item.ChildExitCode, item.Issues = &status, saved.ChildExitCode, saved.Issues
 			} else {
-				issue := Issue{"record_read_failed", "記録を読み取れませんでした。"}
-				switch {
-				case errors.Is(loadErr, ErrCorrupt):
-					issue = Issue{"record_corrupt", "記録が破損しているか、必須情報が一致しません。"}
-				case errors.Is(loadErr, ErrSchema):
-					issue = Issue{"unsupported_schema", "記録の形式の版に対応していません。"}
-				}
-				item.Issues = append(item.Issues, issue)
+				item.Issues = append(item.Issues, ReadIssue(loadErr))
 			}
 			if loadErr != nil {
 				result.UnavailableCount++
@@ -88,11 +78,14 @@ func (s *Store) List(label string, limit int) (Listing, error) {
 			break
 		}
 		if readErr != nil {
-			return Listing{}, ErrRead
+			return Listing{}, failure(ErrRead, "list_runs", readErr)
 		}
 	}
-	if err := dir.Close(); err != nil || !s.atOriginalLocation() {
-		return Listing{}, ErrRead
+	if err := dir.Close(); err != nil {
+		return Listing{}, failure(ErrRead, "list_runs", err)
+	}
+	if err := s.checkLocation(ErrRead); err != nil {
+		return Listing{}, err
 	}
 	return result, nil
 }

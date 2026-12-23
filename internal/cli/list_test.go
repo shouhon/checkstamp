@@ -3,8 +3,10 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/shouhon/checkstamp/internal/cli"
 	"github.com/shouhon/checkstamp/internal/record"
+	"github.com/shouhon/checkstamp/internal/version"
 )
 
 type listOutput struct {
@@ -49,6 +52,83 @@ func decodeList(t *testing.T, output string) listOutput {
 }
 
 func testListExecutable(t *testing.T, executable string) {
+	t.Run("保存先の権限", func(t *testing.T) {
+		t.Parallel()
+		dir, run, before := statusFixture(t)
+		if _, err := run.Complete(0, &before, false); err != nil {
+			t.Fatal(err)
+		}
+		original := statusTree(t, dir)
+		storage := filepath.Join(dir, ".checkstamp")
+		owner := filepath.Join(storage, "owner")
+		runs := filepath.Join(storage, "runs")
+		// このテスト専用の新規ディレクトリ内だけに拒否規則を設定する。
+		deny := func(t *testing.T, path, rights string) {
+			t.Helper()
+			const everyone = "*S-1-1-0"
+			if err := exec.Command("icacls.exe", path, "/deny", everyone+":"+rights).Run(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := exec.Command("icacls.exe", path, "/remove:d", everyone).Run(); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		t.Run("拡張属性不要", func(t *testing.T) {
+			deny(t, storage, "(OI)(CI)(REA)")
+			if _, err := os.ReadFile(owner); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("拡張属性を含む通常の読取が制限されていません: %v", err)
+			}
+			code, stdout, stderr := invokeStatus(t, executable, dir, "list", "--limit", "1", "--json-summary")
+			list := decodeList(t, stdout)
+			if code != 0 || stderr != "" || list.Status != "complete" || len(list.Runs) != 1 || list.Runs[0].RunID != run.ID() {
+				t.Fatalf("一覧を取得できません: %d %s", code, stderr)
+			}
+			code, stdout, stderr = invokeStatus(t, executable, dir, "status", run.ID(), "--json-summary")
+			if code != 0 || stderr != "" || decodeSummary(t, stdout).Status != "valid" {
+				t.Fatalf("照合できません: %d %s", code, stderr)
+			}
+		})
+		t.Run("所有情報の読取拒否", func(t *testing.T) {
+			deny(t, owner, "(RD)")
+			for _, args := range [][]string{{"list"}, {"status", run.ID()}} {
+				code, stdout, stderr := invokeStatus(t, executable, dir, append(args, "--json-summary")...)
+				var issue record.Issue
+				if args[0] == "list" {
+					list := decodeList(t, stdout)
+					if list.Status != "unknown" || list.UnavailableCount != nil || list.Runs != nil || len(list.Issues) != 1 {
+						t.Fatal("読取拒否を空と判定しています")
+					}
+					issue = list.Issues[0]
+				} else {
+					status := decodeSummary(t, stdout)
+					if status.Status != "unknown" || len(status.Issues) != 1 {
+						t.Fatal("所有情報が読めない記録の判定が不正です")
+					}
+					issue = status.Issues[0]
+				}
+				if code != 2 || issue.Code != "storage_unavailable" || issue.Operation != "read_owner" || issue.Cause != "access_denied" || issue.OSError != 5 || !strings.Contains(stderr, issue.Description) || strings.Contains(stdout+stderr, dir) {
+					t.Fatalf("所有情報の読取診断が不正です: %d %+v", code, issue)
+				}
+			}
+		})
+		t.Run("記録作成拒否", func(t *testing.T) {
+			deny(t, runs, "(WD)")
+			code, stdout, stderr := invokeStatus(t, executable, dir, "run", "--inputs-from", run.ID(), "--label", "作成拒否", "--json-summary", "--", executable, "--version")
+			result := decodeSummary(t, stdout)
+			if code != 125 || result.Status != "unknown" || result.ChildExitCode != nil || len(result.Issues) != 1 || strings.Contains(stderr, "checkstamp "+version.String()) {
+				t.Fatal("保存できないのに子を起動したか、失敗を報告していません")
+			}
+			issue := result.Issues[0]
+			if issue.Code != "record_start_failed" || issue.Operation != "create_record" || issue.Cause != "access_denied" || issue.OSError != 5 || !strings.Contains(stderr, issue.Description) {
+				t.Fatalf("作成拒否の診断が不正です: %+v", issue)
+			}
+		})
+		if !reflect.DeepEqual(original, statusTree(t, dir)) {
+			t.Fatal("記録か入力が変わっています")
+		}
+	})
 	t.Run("記録なしと別用途と欠損", func(t *testing.T) {
 		for _, kind := range []string{"未作成", "専用だが空", "別用途", "runs欠損"} {
 			t.Run(kind, func(t *testing.T) {
@@ -266,6 +346,12 @@ func testListExecutable(t *testing.T, executable string) {
 						t.Fatal("読取不成立の種類または実行IDを取得できません")
 					}
 					item := result.Runs[0]
+					if kind == "読取不能" {
+						issue := item.Issues[0]
+						if issue.Operation != "read_record" || issue.Cause != "sharing_violation" || issue.OSError != 32 {
+							t.Fatalf("占有と権限拒否を区別できません: %+v", issue)
+						}
+					}
 					if kind == "未完了" {
 						if item.RecordedStatus == nil || *item.RecordedStatus != "unknown" || item.ChildExitCode != nil || item.FinishedAt != nil {
 							t.Fatal("未完了を終了済みと推定しています")
