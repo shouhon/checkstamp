@@ -7,6 +7,12 @@
 - 初版の対象はWindows 11・PowerShell。通常の実行ファイルを引数配列で起動し、暗黙にシェルを起動しない。
 - 実行できるコードがあるパッケージだけを作る。将来用の空パッケージや汎用層は追加しない。
 
+## 調査の入口
+
+- 保存先の問題は `issues` の `code`・`operation`・`cause`・`os_error` を先に見る。個別の記録は `runs[].issues`。一覧は `list --limit 1 --json-summary`、実行IDが分かれば `status <実行ID> --json-summary` から始める。診断のために `run` を繰り返さない。
+- 表示と終了コードは `internal/cli`、保存と照合は `internal/record/store.go`、Windowsの記録読取は `read_windows.go`、原因区分は `diagnostic.go`、入力収集は `internal/input` にある。最初に対象の関数と対応テストの位置を絞り、必要な行だけ読む。
+- 例として `rg -n '^func .*([Ll]ist|[Ll]oad|[Rr]ead|[Oo]wner|[Rr]uns)' internal/record` で候補を探す。文書は `rg -n '^#' docs/input-and-record.md` で節を選ぶ。変更のない既読箇所や成功ログの再掲は避ける。
+
 ## 実装で保持する条件
 
 - CLIの入口は `cmd/checkstamp`、終了コードと表示の処理は `internal/cli` に置く。内部処理から `os.Exit` を呼ばず、入口へ結果を返す。
@@ -18,7 +24,9 @@
 
 ## 必須検査
 
-Windows上で `pwsh -NoProfile -File .\scripts\check.ps1` を実行する。検査の正本はこのスクリプトと、そこから呼ぶ `scripts/build.ps1`。モジュール整合性、整形、静的検査、テスト、ビルド、版番号の一致、ヘルプ表示を確認する。
+Windows上で変更対象を確定してから、通常は `pwsh -NoProfile -File .\scripts\check.ps1`、配布準備も行うときは `pwsh -NoProfile -File .\scripts\package.ps1` を実行する。後者は前者を必ず呼ぶため、同じ対象で両方を実行する必要はない。どちらも `-Summary` で経過表示を省ける。検査後に対象を変えたら必要な検査を取り直す。
+
+検査の正本は `scripts/check.ps1` と、そこから呼ぶ `scripts/build.ps1`。モジュール整合性、整形、静的検査、テスト、自動公開の試験、ビルド、版番号の一致、ヘルプ表示を確認する。保存先の権限に関わる変更では[権限の受入試験](docs/releasing.md#保存先の権限を確認する)も行う。
 
 動作を変えた場合は、[開発計画](docs/development-plan.md)の対応する受入条件も確認する。単なる文書修正にテストを追加しない。終了コードは `go run` ではなくビルドした実行ファイルで確認する。中断とプロセス管理は実際のWindowsで検証する。
 

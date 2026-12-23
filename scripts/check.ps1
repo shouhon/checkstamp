@@ -1,13 +1,12 @@
 [CmdletBinding()]
-param()
+param([switch]$Summary)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $projectRoot = Split-Path -Parent $PSScriptRoot
 
-Push-Location -LiteralPath $projectRoot
-try {
+function Invoke-CheckstampChecks {
     Write-Host 'Goモジュールの整合性を確認します。'
     & go mod tidy -diff
     if ($LASTEXITCODE -ne 0) {
@@ -30,7 +29,7 @@ try {
         throw "gofmt の実行に失敗しました（終了コード: $LASTEXITCODE）。"
     }
     if ($unformatted.Count -ne 0) {
-        $unformatted | ForEach-Object { Write-Host $_ }
+        $unformatted | Write-Output
         throw '未整形のGoファイルがあります。gofmt -w ./cmd ./internal を実行してください。'
     }
 
@@ -41,7 +40,9 @@ try {
     }
 
     Write-Host 'テストを実行します。'
-    & go test -count=1 ./...
+    & go test -count=1 ./... | Where-Object {
+        -not $Summary -or $_ -notmatch '^(ok|\?)\s+github\.com/shouhon/checkstamp/'
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "go test に失敗しました（終了コード: $LASTEXITCODE）。"
     }
@@ -55,6 +56,18 @@ try {
         throw "実行ファイルのヘルプ表示に失敗しました（終了コード: $LASTEXITCODE）。"
     }
     Write-Host 'すべての検査に成功しました。'
+}
+
+Push-Location -LiteralPath $projectRoot
+try {
+    if ($Summary) {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        # 経過表示だけを抑え、未整形ファイル名・失敗の詳細・例外はそのまま返す。
+        Invoke-CheckstampChecks 6>$null
+        Write-Host ('必須検査・ビルドに成功しました（{0:F1}秒、dist/checkstamp.exe）。' -f $timer.Elapsed.TotalSeconds)
+    } else {
+        Invoke-CheckstampChecks
+    }
 }
 finally {
     Pop-Location

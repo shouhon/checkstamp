@@ -1,5 +1,9 @@
 [CmdletBinding()]
-param()
+param(
+    [switch]$Summary,
+    [ValidateSet('Local', 'Codex')]
+    [string]$StorageTest
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -16,7 +20,7 @@ try {
         throw '配布対象はWindows/amd64です。Goのビルド対象を確認してください。'
     }
 
-    & (Join-Path $PSScriptRoot 'check.ps1')
+    & (Join-Path $PSScriptRoot 'check.ps1') -Summary:$Summary
     $version = (Get-Content -LiteralPath 'internal/version/VERSION' -Raw).Trim()
     $releaseDir = Join-Path $projectRoot "dist/release/$version"
     New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
@@ -81,13 +85,18 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "展開後のヘルプ表示に失敗しました（終了コード: $LASTEXITCODE）。"
         }
+        if ($StorageTest) {
+            & (Join-Path $PSScriptRoot 'test-storage-access.ps1') -Executable $unpackedExe -CodexSandbox:($StorageTest -eq 'Codex')
+        }
     }
     finally {
         Remove-Item -LiteralPath $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     Write-Host "配布準備完了: dist/release/$version"
-    Write-Host 'ZIP、checkstamp.json、checksums.txtを作成し、展開検証に成功しました。'
+    if (-not $Summary) {
+        Write-Host 'ZIP、checkstamp.json、checksums.txtを作成し、展開検証に成功しました。'
+    }
 }
 finally {
     Pop-Location

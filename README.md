@@ -260,7 +260,17 @@ pwsh -NoProfile -File .\scripts\check.ps1
 .\dist\checkstamp.exe --help
 ```
 
-`check.ps1` はモジュール整合性、整形、静的検査、テスト、自動リリースの判定・失敗処理、ビルド、版表示、ヘルプ表示を確認し、失敗時に停止します。自動リリースの試験は一時的なGitリポジトリとGitHub CLIの代替関数を使い、外部へ書き込みません。ソースを自動で整形し直すことはありません。ビルドだけなら次を実行します。
+`check.ps1` はモジュール整合性、整形、静的検査、テスト、自動リリースの判定・失敗処理、ビルド、版表示、ヘルプ表示を確認し、失敗時に停止します。自動リリースの試験は一時的なGitリポジトリとGitHub CLIの代替関数を使い、外部へ書き込みません。ソースを自動で整形し直すことはありません。
+
+検査の経過表示を省くには `-Summary` を付けます。検査項目は同じで、未整形ファイル名やテストの失敗は表示します。配布準備をする場合は `package.ps1` が必須検査も実行するため、同じ版・同じ変更内容で次の両方を実行する必要はありません。
+
+| 目的 | 実行するコマンド |
+| --- | --- |
+| 通常の必須検査 | `pwsh -NoProfile -File .\scripts\check.ps1 -Summary` |
+| 必須検査と配布物の作成・展開検証 | `pwsh -NoProfile -File .\scripts\package.ps1 -Summary` |
+| ビルド済みの実行ファイルで[保存先の権限を確認](docs/releasing.md#保存先の権限を確認する) | `pwsh -NoProfile -File .\scripts\test-storage-access.ps1` |
+
+ビルドだけなら次を実行します。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\build.ps1
