@@ -92,13 +92,18 @@ scoop uninstall checkstamp
 checkstamp run --label unit --input cmd --input internal --input go.mod -- go test ./...
 ```
 
-`--label` は空でない名前、`--input` は1件以上の相対パス（`--inputs-from` を使う場合は省略可）が必須です。ファイルまたはディレクトリを指定できます。`--` 以降を子のコマンドと引数として渡します。別のプロジェクトでは、その検証に必要な入力へ置き換えてください。
+`--label` は空でない名前、`--input` は1件以上の相対パス（`--inputs-from` または `--inputs-from-label` を使う場合は省略可）が必須です。ファイルまたはディレクトリを指定できます。`--` 以降を子のコマンドと引数として渡します。別のプロジェクトでは、その検証に必要な入力へ置き換えてください。
 
-同じ入力・除外条件で複数の検証を実行する場合は、`--inputs-from <実行ID>` で既存の完了済み記録から入力と除外の定義だけを引き継げます。過去の判定・ハッシュ・コマンド・環境は流用せず、必ず現在の入力を再ハッシュして新しい記録を作成します。追加の `--input` や `--exclude` も併用できます。
+同じ入力・除外条件で複数の検証を実行する場合は、`--inputs-from <実行ID>` または `--inputs-from-label <ラベル>` で既存の完了済み記録から入力と除外の定義だけを引き継げます。`--inputs-from-label` は指定ラベル（大文字小文字を区別する完全一致）の最新完了記録を参照します。どちらも過去の判定・ハッシュ・コマンド・環境は流用せず、必ず現在の入力を再ハッシュして新しい記録を作成します。追加の `--input` や `--exclude` も併用できます（`--inputs-from` と `--inputs-from-label` の同時指定はできません）。
+
+`--inputs-from-label` は、該当ラベルの最新記録が未完了の場合や、保存先にラベルを確認できない破損・未対応・読取不能・名前不正の記録がある場合に、古い記録へ黙ってフォールバックせず起動前に終了コード125で停止します。
 
 ```powershell
 # 最初の検証記録から入力・除外条件を引き継いで別の検査を実行します。
 checkstamp run --label vet --inputs-from $runId -- go vet ./...
+
+# 指定ラベルの最新完了記録から入力・除外条件を引き継いで再実行します。
+checkstamp run --label unit --inputs-from-label unit --quiet-on-pass --json-summary -- go test ./...
 ```
 
 テスト成功時の冗長な出力を抑えたい場合は、`--quiet-on-pass` または `--tail-on-fail <行数>`（1～1000行、既定80行）を指定します。子コマンドが終了コード0で通常終了したときは子の出力を抑え、失敗・中断時だけ末尾（上限256KiB）を標準エラーへ表示します。省略が発生した場合は固定の通知を標準エラーへ添えます。
@@ -139,7 +144,7 @@ $runId = '一覧から選んだ実行ID'
 checkstamp status $runId --json-summary
 ```
 
-一覧には実行ID、ラベル、開始・終了のUTC日時、保存時の判定、子の終了コードと問題を返し、入力一覧やハッシュは出しません。`--label` は大文字小文字を区別する完全一致で、省略すると全ラベルです。`--limit` は1～1000件、既定は20件です。開始日時の新しい順、同時刻は実行IDの昇順に並べます。日時を読み取れない記録は先に表示し、ラベル不明の記録も表示します。
+一覧には実行ID、ラベル、開始・終了のUTC日時、所要時間（`duration_ms`）、保存時の判定、子の終了コードと問題を返し、入力一覧やハッシュは出しません。`--label` は大文字小文字を区別する完全一致で、省略すると全ラベルです。`--limit` は1～1000件、既定は20件です。開始日時の新しい順、同時刻は実行IDの昇順に並べます。日時を読み取れない記録は先に表示し、ラベル不明の記録も表示します。
 
 一覧は現在の入力を読み取らず、子コマンドを再実行せず、記録や入力を書き換えません。`recorded_status` は保存時の判定です。最新の記録や保存時の `valid` だけで現在も有効だと判断せず、選んだ実行IDを `status` で照合してください。
 
@@ -198,10 +203,10 @@ checkstamp status $result.run_id --json-summary
 照合時の要約は次の形式です。
 
 ```json
-{"schema_version":2,"command":"status","run_id":"0123456789abcdef0123456789abcdef","status":"valid","child_exit_code":0,"change_count":0,"current_change_count":0,"issues":[]}
+{"schema_version":2,"command":"status","run_id":"0123456789abcdef0123456789abcdef","status":"valid","child_exit_code":0,"duration_ms":125,"change_count":0,"current_change_count":0,"issues":[]}
 ```
 
-`change_count` は実行前後、`current_change_count` は最後の記録から現在までの変更件数です。変更されたパスをファイル・ディレクトリとも各1件として数え、未確認の件数と取得できない終了コードは `null` です。`run` は現在との再照合を行わないため、`current_change_count` は常に `null` です。問題は `issues` の識別子と日本語の説明で確認できます。
+`duration_ms` は開始日時と終了日時から算出したミリ秒単位の実行所要時間（未完了・起動前失敗・破損・時刻逆転時は `null`）、`change_count` は実行前後、`current_change_count` は最後の記録から現在までの変更件数です。変更されたパスをファイル・ディレクトリとも各1件として数え、未確認の件数と取得できない終了コードは `null` です。`run` は現在との再照合を行わないため、`current_change_count` は常に `null` です。問題は `issues` の識別子と日本語の説明で確認できます。
 
 実行前後の詳しい入力一覧と差分は、どの表示でも `.checkstamp/runs/<実行ID>.json` に保存します。現在の入力一覧も必要な場合は `checkstamp status $result.run_id --json` を使ってください。
 

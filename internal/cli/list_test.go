@@ -260,12 +260,12 @@ func testListExecutable(t *testing.T, executable string) {
 			if tc.first == first.ID() && (result.Runs[0].RecordedStatus == nil || *result.Runs[0].RecordedStatus != "valid") {
 				t.Fatal("一覧が保存時の判定を変更しました")
 			}
-			if tc.count == 2 && (result.Runs[1].RunID != tied[1] || *result.Runs[0].ChildExitCode != 2 || *result.Runs[0].RecordedStatus != "failed") {
-				t.Fatal("同時刻の順序、保存した判定、終了コードが違います")
+			if tc.count == 2 && (result.Runs[1].RunID != tied[1] || *result.Runs[0].ChildExitCode != 2 || *result.Runs[0].RecordedStatus != "failed" || result.Runs[0].DurationMS == nil || *result.Runs[0].DurationMS != 1000) {
+				t.Fatal("同時刻の順序、保存した判定、終了コード、所要時間が違います")
 			}
 		}
 		code, stdout, stderr := invokeStatus(t, executable, dir, "list", "--label", "unit", "--limit", "1")
-		if code != 0 || stderr != "" || !strings.Contains(stdout, tied[0]) || strings.Contains(stdout, tied[1]) || !strings.Contains(stdout, "保存時の判定: failed") || !strings.Contains(stdout, "終了日時（UTC）: 2025-01-01T00:00:01Z") || !strings.Contains(stdout, "表示件数を超える") {
+		if code != 0 || stderr != "" || !strings.Contains(stdout, tied[0]) || strings.Contains(stdout, tied[1]) || !strings.Contains(stdout, "保存時の判定: failed") || !strings.Contains(stdout, "終了日時（UTC）: 2025-01-01T00:00:01Z") || !strings.Contains(stdout, "所要時間: 1000ms") || !strings.Contains(stdout, "表示件数を超える") {
 			t.Fatal("通常表示に選択情報や件数制限の案内がありません")
 		}
 		if !reflect.DeepEqual(original, statusTree(t, dir)) {
@@ -325,8 +325,8 @@ func testListExecutable(t *testing.T, executable string) {
 				}
 				if kind == "未完了" {
 					code, stdout, _ := invokeStatus(t, executable, dir, "list")
-					if code != 2 || !strings.Contains(stdout, "終了日時（UTC）: 未取得") {
-						t.Fatal("未完了の通常表示が終了日時を推定しています")
+					if code != 2 || !strings.Contains(stdout, "終了日時（UTC）: 未取得") || !strings.Contains(stdout, "所要時間: 未取得") {
+						t.Fatal("未完了の通常表示が終了日時または所要時間を推定しています")
 					}
 				}
 				for _, filter := range [][]string{nil, {"--label", "別ラベル", "--limit", "1"}} {
@@ -353,10 +353,10 @@ func testListExecutable(t *testing.T, executable string) {
 						}
 					}
 					if kind == "未完了" {
-						if item.RecordedStatus == nil || *item.RecordedStatus != "unknown" || item.ChildExitCode != nil || item.FinishedAt != nil {
+						if item.RecordedStatus == nil || *item.RecordedStatus != "unknown" || item.ChildExitCode != nil || item.FinishedAt != nil || item.DurationMS != nil {
 							t.Fatal("未完了を終了済みと推定しています")
 						}
-					} else if item.Label != nil || item.StartedAt != nil || item.RecordedStatus != nil || item.ChildExitCode != nil {
+					} else if item.Label != nil || item.StartedAt != nil || item.RecordedStatus != nil || item.ChildExitCode != nil || item.DurationMS != nil {
 						t.Fatal("破損・未対応・読取不能から情報を推定しています")
 					}
 				}

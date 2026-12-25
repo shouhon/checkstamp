@@ -12,6 +12,7 @@ type summaryResult struct {
 	RunID              string          `json:"run_id"`
 	Status             string          `json:"status"`
 	ChildExitCode      *int            `json:"child_exit_code"`
+	DurationMS         *int64          `json:"duration_ms"`
 	ChangeCount        *int            `json:"change_count"`
 	CurrentChangeCount *int            `json:"current_change_count"`
 	Issues             []record.Issue  `json:"issues"`

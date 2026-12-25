@@ -72,7 +72,7 @@ func decodeChanges(t *testing.T, output string) changesOutput {
 		t.Fatal("変更明細の標準出力がJSONオブジェクト1件ではありません")
 	}
 	var fields map[string]json.RawMessage
-	wantFields := 10
+	wantFields := 11
 	if result.Exclusions != nil {
 		wantFields++
 	}

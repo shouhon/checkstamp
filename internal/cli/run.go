@@ -22,6 +22,7 @@ import (
 type runOptions struct {
 	label           string
 	inputsFrom      string
+	inputsFromLabel string
 	inputs, command []string
 	excludes        []string
 	quietOnPass     bool
@@ -41,6 +42,7 @@ type runResult struct {
 	ChildExitCode *int               `json:"child_exit_code"`
 	StartedAt     *time.Time         `json:"started_at"`
 	FinishedAt    *time.Time         `json:"finished_at"`
+	DurationMS    *int64             `json:"duration_ms"`
 	Conditions    *record.Conditions `json:"conditions"`
 	Coverage      record.Coverage    `json:"coverage"`
 	Before        *input.Snapshot    `json:"before"`
@@ -75,22 +77,28 @@ func parseRun(args []string) (options runOptions, valid bool) {
 		}
 	}
 	options.tailOnFail = defaultTailOnFailLines
-	seenLabel, seenInputsFrom, seenQuietOnPass, seenTailOnFail, seenJSON := false, false, false, false, false
+	seenLabel, seenInputsFrom, seenInputsFromLabel, seenQuietOnPass, seenTailOnFail, seenJSON := false, false, false, false, false, false
 	for i := 0; i < len(flags); i++ {
 		switch flags[i] {
-		case "--label", "--input", "--exclude":
+		case "--label", "--input", "--exclude", "--inputs-from-label":
 			if i+1 >= len(flags) || flags[i+1] == "" || strings.ContainsRune(flags[i+1], '\x00') || strings.HasPrefix(flags[i+1], "--") {
 				return options, false
 			}
 			i++
-			if flags[i-1] == "--label" {
+			switch flags[i-1] {
+			case "--label":
 				if seenLabel || strings.TrimSpace(flags[i]) == "" {
 					return options, false
 				}
 				seenLabel, options.label = true, flags[i]
-			} else if flags[i-1] == "--input" {
+			case "--inputs-from-label":
+				if seenInputsFromLabel || strings.TrimSpace(flags[i]) == "" {
+					return options, false
+				}
+				seenInputsFromLabel, options.inputsFromLabel = true, flags[i]
+			case "--input":
 				options.inputs = append(options.inputs, flags[i])
-			} else {
+			default:
 				options.excludes = append(options.excludes, flags[i])
 			}
 		case "--inputs-from":
@@ -132,7 +140,7 @@ func parseRun(args []string) (options runOptions, valid bool) {
 			return options, false
 		}
 	}
-	if boundary < 0 || !seenLabel || (len(options.inputs) == 0 && !seenInputsFrom) || len(options.command) == 0 || options.command[0] == "" {
+	if boundary < 0 || !seenLabel || (seenInputsFrom && seenInputsFromLabel) || (len(options.inputs) == 0 && !seenInputsFrom && !seenInputsFromLabel) || len(options.command) == 0 || options.command[0] == "" {
 		return options, false
 	}
 	for _, arg := range options.command {
@@ -156,7 +164,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 			if options.jsonSummary || options.jsonChanges {
 				summary := summaryResult{
 					SchemaVersion: result.SchemaVersion, Command: result.Command, RunID: result.RunID,
-					Status: result.Status, ChildExitCode: result.ChildExitCode,
+					Status: result.Status, ChildExitCode: result.ChildExitCode, DurationMS: result.DurationMS,
 					ChangeCount: changeCount(result.Changes, result.After != nil), Issues: result.Issues,
 					Exclusions: exclusions(result.Before),
 				}
@@ -170,6 +178,9 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 			}
 		} else {
 			fmt.Fprintf(stderr, "checkstamp: 判定: %s\n", result.Status)
+			if result.DurationMS != nil {
+				fmt.Fprintf(stderr, "checkstamp: 所要時間: %dms\n", *result.DurationMS)
+			}
 			if scope := exclusions(result.Before); scope != nil {
 				fmt.Fprintf(stderr, "checkstamp: 除外条件（作業ディレクトリ基準）: %q\n", scope.Patterns)
 			}
@@ -204,23 +215,33 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	collectInputs, collectExcludes := options.inputs, options.excludes
 	inheritedCount := 0
-	if options.inputsFrom != "" {
+	fromLabel := options.inputsFromLabel != ""
+	if options.inputsFrom != "" || fromLabel {
 		if len(options.excludes) > 0 {
 			if _, err := input.NewExclusions(options.excludes); err != nil {
-				return fail(64, "invalid_arguments", inputFailureDescription(err, 0))
+				return fail(64, "invalid_arguments", inputFailureDescription(err, 0, false))
 			}
 		}
 		roStore, err := record.OpenReadOnly(directory)
 		if err != nil {
 			if errors.Is(err, record.ErrNoStorage) {
-				return storageFailure("inputs_from_unavailable", "--inputs-from に指定した記録を読み取れませんでした。保存先がまだ作成されていません。子プロセスは起動していません。", err)
+				optionName := "--inputs-from"
+				if fromLabel {
+					optionName = "--inputs-from-label"
+				}
+				return storageFailure("inputs_from_unavailable", optionName+" に指定した記録を読み取れませんでした。保存先がまだ作成されていません。子プロセスは起動していません。", err)
 			}
 			return storageFailure("storage_unavailable", "専用の記録先を読み取り用に開けませんでした。子プロセスは起動していません。", err)
 		}
-		source, err := roStore.Load(options.inputsFrom)
+		var source record.Record
+		if fromLabel {
+			source, err = roStore.LatestByLabel(options.inputsFromLabel)
+		} else {
+			source, err = roStore.Load(options.inputsFrom)
+		}
 		roStore.Close()
 		if err != nil {
-			return storageFailure("inputs_from_unavailable", inputsFromFailureDescription(err), err)
+			return storageFailure("inputs_from_unavailable", inputsFromFailureDescription(err, fromLabel), err)
 		}
 		inheritedCount = len(source.Before.Inputs)
 		collectInputs = append(slices.Clone(source.Before.Inputs), options.inputs...)
@@ -228,7 +249,7 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	before, err := input.Collect(directory, collectInputs, collectExcludes...)
 	if err != nil {
-		description := inputFailureDescription(err, inheritedCount)
+		description := inputFailureDescription(err, inheritedCount, fromLabel)
 		if errors.Is(err, input.ErrArguments) || errors.Is(err, input.ErrExcluded) || errors.Is(err, input.ErrExcludePattern) || errors.Is(err, input.ErrInputExcluded) {
 			return fail(64, "invalid_arguments", description)
 		}
@@ -345,7 +366,19 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	return finish(*child.ExitCode)
 }
 
-func inputsFromFailureDescription(err error) string {
+func inputsFromFailureDescription(err error, fromLabel bool) string {
+	if fromLabel {
+		switch {
+		case errors.Is(err, record.ErrLabelNotFound):
+			return "--inputs-from-label に一致する記録が見つかりませんでした。子プロセスは起動していません。"
+		case errors.Is(err, record.ErrIncomplete):
+			return "--inputs-from-label に一致する最新の記録は未完了のため入力を引き継げません。子プロセスは起動していません。"
+		case errors.Is(err, record.ErrLatestAmbiguous):
+			return "保存先に破損・未対応・読取不能または名前不正の記録があるため、--inputs-from-label の最新記録を安全に特定できません。list で確認するか --inputs-from で実行IDを指定してください。子プロセスは起動していません。"
+		default:
+			return "--inputs-from-label の記録を読み取れませんでした。子プロセスは起動していません。"
+		}
+	}
 	switch {
 	case errors.Is(err, record.ErrIncomplete):
 		return "--inputs-from に指定した記録は未完了のため入力を引き継げません。子プロセスは起動していません。"
@@ -358,7 +391,7 @@ func inputsFromFailureDescription(err error) string {
 	}
 }
 
-func inputFailureDescription(err error, inheritedCount int) string {
+func inputFailureDescription(err error, inheritedCount int, fromLabel bool) string {
 	if errors.Is(err, input.ErrExcludePattern) {
 		return "--exclude は作業ディレクトリ基準の / 区切りで指定してください。*・?・文字クラスと、構成要素全体の ** が使えます。子プロセスは起動していません。"
 	}
@@ -366,7 +399,11 @@ func inputFailureDescription(err error, inheritedCount int) string {
 	var failure *input.Error
 	if errors.As(err, &failure) {
 		if failure.Index <= inheritedCount {
-			subject = "--inputs-from で引き継いだ入力"
+			if fromLabel {
+				subject = "--inputs-from-label で引き継いだ入力"
+			} else {
+				subject = "--inputs-from で引き継いだ入力"
+			}
 		} else {
 			subject = fmt.Sprintf("%d番目の --input ", failure.Index-inheritedCount)
 		}
@@ -395,8 +432,8 @@ func resultFromRecord(saved record.Record) runResult {
 	return runResult{
 		SchemaVersion: saved.SchemaVersion, Tool: saved.Tool, Command: saved.Command, RunID: saved.RunID,
 		Label: &saved.Label, Status: saved.Status, ChildExitCode: saved.ChildExitCode,
-		StartedAt: &saved.StartedAt, FinishedAt: saved.FinishedAt, Conditions: &saved.Conditions,
-		Coverage: saved.Coverage, Before: &saved.Before, After: saved.After,
+		StartedAt: &saved.StartedAt, FinishedAt: saved.FinishedAt, DurationMS: record.DurationMS(&saved.StartedAt, saved.FinishedAt),
+		Conditions: &saved.Conditions, Coverage: saved.Coverage, Before: &saved.Before, After: saved.After,
 		Changes: saved.Changes, Issues: saved.Issues, Interrupted: saved.Interrupted,
 	}
 }

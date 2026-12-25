@@ -7,31 +7,36 @@ access_denied の場合は、同じ操作の再試行や自動的な権限昇格
 const runHelpText = `checkstamp run - 検証コマンドを実行して入力の状態と結果を記録する
 
 使い方:
-  checkstamp run --label <名前> [--inputs-from <実行ID>] [--input <対象> ...] [--exclude <パターン> ...] [--quiet-on-pass] [--tail-on-fail <行数>] [--json | --json-summary | --json-changes] -- <コマンド> [引数...]
+  checkstamp run --label <名前> [--inputs-from <実行ID> | --inputs-from-label <ラベル>] [--input <対象> ...] [--exclude <パターン> ...] [--quiet-on-pass] [--tail-on-fail <行数>] [--json | --json-summary | --json-changes] -- <コマンド> [引数...]
   checkstamp run --help / -h
 
 オプション:
-  --label <名前>          必須。空でないラベル。同じラベルでも記録を上書きしません。
-  --inputs-from <実行ID>  任意。既存の完了済み記録から入力・除外指定だけを引き継ぎます。
-                          過去の判定やハッシュは流用せず、現在の入力を再ハッシュします。
-                          --input・--exclude と併用して追加指定もできます（1回まで）。
-  --input <対象>          作業ディレクトリ内の相対パス。複数指定できます。
-                          --inputs-from を省略する場合は1件以上必須です。
-  --exclude <パターン>    任意。作業ディレクトリ基準の / 区切り。複数指定できます。
-                          *・?・文字クラスと、構成要素全体の ** が使えます。
-                          明示入力自身・祖先の除外と、探索する項目のリンクは拒否します。
-  --quiet-on-pass         任意。子が終了コード0で通常終了したとき子の出力を抑えます。
-                          失敗・中断時は末尾の既定80行（上限256KiB）を標準エラーへ表示します。
-  --tail-on-fail <行数>   任意。1～1000行。成功時に子の出力を抑え、失敗・中断時だけ
-                          末尾の指定行数（上限256KiB）を標準エラーへ表示します。
-  --json                  入力一覧と差分を含む詳細JSONを返します。
-  --json-summary          入力一覧や差分の明細を含めず、判定・件数・問題を返します。
-  --json-changes          要約と変更の明細だけを返します。現在の差分はnullです。
+  --label <名前>                 必須。空でないラベル。同じラベルでも記録を上書きしません。
+  --inputs-from <実行ID>         任意。既存の完了済み記録から入力・除外指定だけを引き継ぎます。
+                                 過去の判定やハッシュは流用せず、現在の入力を再ハッシュします。
+                                 --input・--exclude と併用して追加指定もできます（1回まで）。
+  --inputs-from-label <ラベル>   任意。指定ラベル（完全一致）の最新完了記録から入力・除外指定を
+                                 引き継ぎます。--inputs-from とは併用できません（1回まで）。
+                                 該当ラベルの最新記録が未完了、または保存先に破損・読取不能な記録が
+                                 ある場合は古い記録へフォールバックせず起動前に停止します。
+  --input <対象>                 作業ディレクトリ内の相対パス。複数指定できます。
+                                 --inputs-from / --inputs-from-label を省略する場合は1件以上必須です。
+  --exclude <パターン>           任意。作業ディレクトリ基準の / 区切り。複数指定できます。
+                                 *・?・文字クラスと、構成要素全体の ** が使えます。
+                                 明示入力自身・祖先の除外と、探索する項目のリンクは拒否します。
+  --quiet-on-pass                任意。子が終了コード0で通常終了したとき子の出力を抑えます。
+                                 失敗・中断時は末尾の既定80行（上限256KiB）を標準エラーへ表示します。
+  --tail-on-fail <行数>          任意。1～1000行。成功時に子の出力を抑え、失敗・中断時だけ
+                                 末尾の指定行数（上限256KiB）を標準エラーへ表示します。
+  --json                         入力一覧と差分を含む詳細JSONを返します。
+  --json-summary                 入力一覧や差分の明細を含めず、判定・所要時間・件数・問題を返します。
+  --json-changes                 要約と変更の明細だけを返します。現在の差分はnullです。
   JSONモードは併用・重複できません。どの表示でも詳細な記録を保存します。
 
 使用例:
   checkstamp run --label unit --input cmd --input internal --input go.mod -- go test ./...
   checkstamp run --label lint --inputs-from <実行ID> --quiet-on-pass --json-summary -- go vet ./...
+  checkstamp run --label unit --inputs-from-label unit --quiet-on-pass --json-summary -- go test ./...
 
 -- 以降の --help・-h を含むすべての引数は、子コマンドへそのまま渡します。
 実行ファイル（.exe / .com）を直接起動します。スクリプトはpwshなどへ渡してください。
@@ -55,10 +60,10 @@ const statusHelpText = `checkstamp status - 保存記録と現在の入力を照
 引数とオプション:
   <実行ID>        run が表示した小文字16進数32文字のID。list でも探せます。複数指定できます。
   --json          保存時と現在の入力一覧・差分を含む詳細JSONを返します。
-  --json-summary  判定・子の終了コード・実行前後と現在の変更件数・問題を返します。
+  --json-summary  判定・子の終了コード・所要時間（duration_ms）・変更件数・問題を返します。
   --json-changes  要約と changes（実行前後）・current_changes（現在）を返します。
   JSONモードはいずれか1回だけ、すべての実行IDの後ろに指定します。
-  確認済みで変更がなければ []、未確認の差分・件数・終了コードはnullです。
+  確認済みで変更がなければ []、未確認の差分・件数・終了コード・所要時間はnullです。
 
 使用例:
   checkstamp status 0123456789abcdef0123456789abcdef --json-summary
@@ -93,7 +98,7 @@ const listHelpText = `checkstamp list - 保存済みの実行IDを探す
 使用例:
   checkstamp list --label unit --limit 10 --json-summary
 
-保存時の実行ID・ラベル・開始と終了のUTC日時・判定・子の終了コード・問題を返します。
+保存時の実行ID・ラベル・開始と終了のUTC日時・所要時間（duration_ms）・判定・子の終了コード・問題を返します。
 日時不明の記録は先に、同時刻は実行IDの昇順に並べます。未取得情報はnullです。
 ラベル不明の記録も表示し、読取不成立件数には絞り込み・件数制限の外も含めます。
 JSONの status は一覧の読取結果（complete / partial / unknown / invalid_arguments）です。

@@ -355,4 +355,161 @@ func testReuseAndQuiet(t *testing.T, executable, helper string) {
 			t.Fatalf("併用時に保存された条件が一致しません: %+v", saved.Before)
 		}
 	})
+
+	t.Run("inputs-from-labelで最新完了記録を引き継ぎ不成立時はフォールバックしない", func(t *testing.T) {
+		// 保存先未作成では.checkstampを作らず125を返す。
+		emptyDir := runDirectory(t)
+		code, stdout, _ := invokeRun(t, executable, emptyDir, "run", "--label", "recheck", "--inputs-from-label", "required", "--json-summary", "--", helper, "exit", "0")
+		summary := decodeSummary(t, stdout)
+		if code != 125 || summary.Status != "unknown" || summary.DurationMS != nil || len(summary.Issues) != 1 || summary.Issues[0].Code != "inputs_from_unavailable" {
+			t.Fatalf("保存先未作成の拒否が一致しません: %d %+v", code, summary)
+		}
+		if _, err := os.Stat(filepath.Join(emptyDir, ".checkstamp")); !os.IsNotExist(err) {
+			t.Fatal("--inputs-from-label失敗時に.checkstampを作成しました")
+		}
+
+		// 不正な引数（同時指定・重複・空・空白・--始まり・不正exclude）は64で生値を漏らさない。
+		missingID := "0123456789abcdef0123456789abcdef"
+		for _, args := range [][]string{
+			{"run", "--label", "bad", "--inputs-from", missingID, "--inputs-from-label", "required", "--json-summary", "--", helper, "exit", "0"},
+			{"run", "--label", "bad", "--inputs-from-label", "a", "--inputs-from-label", "b", "--json-summary", "--", helper, "exit", "0"},
+			{"run", "--label", "bad", "--inputs-from-label", "", "--json-summary", "--", helper, "exit", "0"},
+			{"run", "--label", "bad", "--inputs-from-label", "   ", "--json-summary", "--", helper, "exit", "0"},
+			{"run", "--label", "bad", "--inputs-from-label", "--" + runMarker, "--json-summary", "--", helper, "exit", "0"},
+			{"run", "--label", "bad", "--inputs-from-label", "required", "--exclude", "../bad", "--json-summary", "--", helper, "exit", "0"},
+		} {
+			code, stdout, stderr := invokeRun(t, executable, emptyDir, args...)
+			summary := decodeSummary(t, stdout)
+			if code != 64 || summary.Status != "invalid_arguments" || summary.DurationMS != nil || strings.Contains(stdout, runMarker) || strings.Contains(stderr, runMarker) {
+				t.Fatalf("不正引数の拒否が一致しません: %v -> %d %s %s", args, code, stdout, stderr)
+			}
+		}
+
+		// 正常記録を作成し、同じラベルの最新記録から入力・除外を引き継ぐ。
+		dir := runDirectory(t)
+		if err := os.WriteFile(filepath.Join(dir, "extra.txt"), []byte("初期"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := invokeRun(t, executable, dir, "run", "--label", "required", "--input", "src", "--json-summary", "--", helper, "exit", "0")
+		if code != 0 {
+			t.Fatalf("1回目の実行に失敗しました: %d %s", code, stderr)
+		}
+		first := decodeSummary(t, stdout)
+		if first.DurationMS == nil || *first.DurationMS < 0 {
+			t.Fatalf("完了実行のduration_msが取得できません: %+v", first)
+		}
+		// 2回目はextra.txtと除外条件を追加した同じラベルの新しい完了記録を作る。
+		code, stdout, stderr = invokeRun(t, executable, dir, "run", "--label", "required", "--input", "src", "--input", "extra.txt", "--exclude", "**/__pycache__/**", "--json", "--", helper, "cache")
+		if code != 0 {
+			t.Fatalf("2回目の実行に失敗しました: %d %s", code, stderr)
+		}
+		second := decodeRun(t, stdout)
+		if second.DurationMS == nil || *second.DurationMS < 0 {
+			t.Fatalf("詳細JSONのduration_msが取得できません: %+v", second)
+		}
+
+		// extra.txtを更新してから--inputs-from-labelで再実行し、最新の2回目から引き継いで再ハッシュする。
+		if err := os.WriteFile(filepath.Join(dir, "extra.txt"), []byte("更新後"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr = invokeRun(t, executable, dir, "run", "--label", "required", "--inputs-from-label", "required", "--json", "--", helper, "cache")
+		if code != 0 {
+			t.Fatalf("--inputs-from-labelでの実行に失敗しました: %d %s", code, stderr)
+		}
+		third := decodeRun(t, stdout)
+		if third.RunID == second.RunID || third.Status != "valid" || !slices.Equal(third.Before.Inputs, []string{"extra.txt", "src"}) || !slices.Equal(third.Before.ExcludePatterns, []string{"**/__pycache__/**"}) {
+			t.Fatalf("最新記録からの引き継ぎが一致しません: %+v", third.Before)
+		}
+		// 2回目はstale、3回目は再ハッシュ済みでvalid、かつstatusのduration_msも取得できる。
+		code2, out2, _ := invokeRun(t, executable, dir, "status", second.RunID, "--json-summary")
+		code3, out3, _ := invokeRun(t, executable, dir, "status", third.RunID, "--json-summary")
+		s2, s3 := decodeSummary(t, out2), decodeSummary(t, out3)
+		if code2 != 1 || s2.Status != "stale" || s2.DurationMS == nil || *s2.DurationMS < 0 || code3 != 0 || s3.Status != "valid" || s3.DurationMS == nil || *s3.DurationMS < 0 {
+			t.Fatalf("statusの判定またはduration_msが一致しません: s2=(%d,%+v) s3=(%d,%+v)", code2, s2, code3, s3)
+		}
+		// 複数IDのstatusでも各要素にduration_msが含まれること。
+		codeM, outM, _ := invokeRun(t, executable, dir, "status", second.RunID, third.RunID, "--json-summary")
+		var multi struct {
+			Status string          `json:"status"`
+			Runs   []summaryOutput `json:"runs"`
+		}
+		if err := json.Unmarshal([]byte(outM), &multi); err != nil {
+			t.Fatal(err)
+		}
+		if codeM != 1 || multi.Status != "stale" || len(multi.Runs) != 2 || multi.Runs[0].DurationMS == nil || multi.Runs[1].DurationMS == nil {
+			t.Fatalf("複数IDのduration_msが一致しません: %d %+v", codeM, multi)
+		}
+
+		// 引き継ぎ入力の除外拒否は64で--inputs-from-label由来の説明になること。
+		code, stdout, stderr = invokeRun(t, executable, dir, "run", "--label", "ng-ex", "--inputs-from-label", "required", "--exclude", "src", "--json-summary", "--", helper, "exit", "0")
+		summary = decodeSummary(t, stdout)
+		if code != 64 || summary.Status != "invalid_arguments" || !strings.Contains(summary.Issues[0].Description, "--inputs-from-label で引き継いだ入力") || !strings.Contains(stderr, "--inputs-from-label で引き継いだ入力") {
+			t.Fatalf("引き継ぎ入力の除外説明が一致しません: %d %+v %s", code, summary, stderr)
+		}
+
+		// 大文字小文字の異なるラベルは一致せず125で停止する。
+		code, stdout, _ = invokeRun(t, executable, dir, "run", "--label", "case-ng", "--inputs-from-label", "Required", "--json-summary", "--", helper, "change", "0")
+		summary = decodeSummary(t, stdout)
+		if code != 125 || summary.Issues[0].Code != "inputs_from_unavailable" || !strings.Contains(summary.Issues[0].Description, "見つかりませんでした") {
+			t.Fatalf("ラベル不一致の拒否が一致しません: %d %+v", code, summary)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "src", "追加")); !os.IsNotExist(err) {
+			t.Fatal("ラベル不一致時に子プロセスが起動されました")
+		}
+
+		// 最新記録が未完了の場合は古い完了記録へフォールバックせず125で停止する。
+		rawBytes, err := os.ReadFile(filepath.Join(dir, ".checkstamp", "runs", third.RunID+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var inc map[string]any
+		if err := json.Unmarshal(rawBytes, &inc); err != nil {
+			t.Fatal(err)
+		}
+		incID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		inc["run_id"] = incID
+		inc["started_at"] = "2099-01-01T00:00:00Z"
+		inc["phase"] = "started"
+		inc["status"] = "unknown"
+		inc["finished_at"] = nil
+		inc["child_exit_code"] = nil
+		inc["after"] = nil
+		inc["changes"] = []any{}
+		inc["issues"] = []map[string]string{{"code": "incomplete", "description": "実行の完了が記録されていません。"}}
+		incData, _ := json.Marshal(inc)
+		incPath := filepath.Join(dir, ".checkstamp", "runs", incID+".json")
+		if err := os.WriteFile(incPath, incData, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// 未完了記録のstatusはduration_msがnullであること。
+		codeInc, outInc, _ := invokeRun(t, executable, dir, "status", incID, "--json-summary")
+		if codeInc != 2 || decodeSummary(t, outInc).DurationMS != nil {
+			t.Fatalf("未完了記録のstatusでduration_msがnullではありません: %d %s", codeInc, outInc)
+		}
+		code, stdout, _ = invokeRun(t, executable, dir, "run", "--label", "ng-inc", "--inputs-from-label", "required", "--json-summary", "--", helper, "change", "0")
+		summary = decodeSummary(t, stdout)
+		if code != 125 || summary.Issues[0].Code != "inputs_from_unavailable" || !strings.Contains(summary.Issues[0].Description, "未完了") {
+			t.Fatalf("最新未完了時の拒否が一致しません: %d %+v", code, summary)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "src", "追加")); !os.IsNotExist(err) {
+			t.Fatal("最新未完了時に子プロセスが起動されました")
+		}
+		if err := os.Remove(incPath); err != nil {
+			t.Fatal(err)
+		}
+
+		// 破損ファイルがある場合は古い記録へフォールバックせず125で停止する。
+		corruptPath := filepath.Join(dir, ".checkstamp", "runs", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.json")
+		if err := os.WriteFile(corruptPath, []byte(""), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, _ = invokeRun(t, executable, dir, "run", "--label", "ng-corrupt", "--inputs-from-label", "required", "--json-summary", "--", helper, "change", "0")
+		summary = decodeSummary(t, stdout)
+		if code != 125 || summary.Issues[0].Code != "inputs_from_unavailable" || !strings.Contains(summary.Issues[0].Description, "安全に特定できません") {
+			t.Fatalf("破損記録存在時の拒否が一致しません: %d %+v", code, summary)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "src", "追加")); !os.IsNotExist(err) {
+			t.Fatal("破損記録存在時に子プロセスが起動されました")
+		}
+	})
 }

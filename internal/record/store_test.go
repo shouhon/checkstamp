@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/shouhon/checkstamp/internal/input"
 	"github.com/shouhon/checkstamp/internal/record"
@@ -563,5 +565,135 @@ func TestMovedStorageDoesNotReportValid(t *testing.T) {
 	}
 	if !bytes.Contains(data, []byte(`"phase":"started"`)) {
 		t.Fatal("移動した保存先へ完了記録を書き込んでいます")
+	}
+}
+
+func TestStartFailureDoesNotLeaveEmptyRecord(t *testing.T) {
+	t.Parallel()
+	dir, store, before := setup(t)
+	runs := filepath.Join(dir, ".checkstamp", "runs")
+	const everyone = "*S-1-1-0"
+	if err := exec.Command("icacls.exe", runs, "/deny", everyone+":(WD)").Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := exec.Command("icacls.exe", runs, "/remove:d", everyone).Run(); err != nil {
+			t.Error(err)
+		}
+	})
+	_, err := store.Start("作成拒否", filepath.Join(dir, "検証.exe"), nil, before)
+	issue := record.StorageIssue("record_start_failed", "", err)
+	if !errors.Is(err, record.ErrWriteFile) || issue.Operation != "create_record" || issue.Cause != "access_denied" || issue.OSError != 5 {
+		t.Fatalf("作成拒否の診断が一致しません: err=%v issue=%+v", err, issue)
+	}
+	entries, err := os.ReadDir(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("開始記録の作成失敗後にファイルが残っています: %d件", len(entries))
+	}
+}
+
+func TestConcurrentRunsNeverExposeEmptyRecord(t *testing.T) {
+	t.Parallel()
+	dir, store, before := setup(t)
+	runs := filepath.Join(dir, ".checkstamp", "runs")
+	const count = 16
+	done := make(chan struct{})
+	observedEmpty := make(chan string, 1)
+	var observer sync.WaitGroup
+	observer.Add(1)
+	go func() {
+		defer observer.Done()
+		for {
+			entries, err := os.ReadDir(runs)
+			if err == nil {
+				for _, entry := range entries {
+					if !strings.HasSuffix(entry.Name(), ".json") {
+						continue
+					}
+					info, statErr := entry.Info()
+					if statErr == nil && info.Size() == 0 {
+						select {
+						case observedEmpty <- entry.Name():
+						default:
+						}
+						return
+					}
+				}
+			}
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	errs := make(chan error, count)
+	for range count {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			run, err := store.Start("並行非空確認", filepath.Join(dir, "検証.exe"), nil, before)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if _, err := run.Complete(0, &before, false); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(done)
+	observer.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	select {
+	case name := <-observedEmpty:
+		t.Fatalf("保存途中で0バイトの本番記録が観測されました: %s", name)
+	default:
+	}
+	entries, err := os.ReadDir(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != count {
+		t.Fatalf("一時ファイルが残っているか件数が一致しません: got=%d want=%d", len(entries), count)
+	}
+}
+
+func TestDurationMS(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	same := start
+	later := start.Add(1234*time.Millisecond + 900*time.Microsecond)
+	earlier := start.Add(-time.Millisecond)
+	zero := time.Time{}
+
+	if got := record.DurationMS(nil, &later); got != nil {
+		t.Fatalf("開始日時なしがnilではありません: %v", *got)
+	}
+	if got := record.DurationMS(&start, nil); got != nil {
+		t.Fatalf("終了日時なしがnilではありません: %v", *got)
+	}
+	if got := record.DurationMS(&zero, &later); got != nil {
+		t.Fatalf("ゼロ開始日時がnilではありません: %v", *got)
+	}
+	if got := record.DurationMS(&start, &zero); got != nil {
+		t.Fatalf("ゼロ終了日時がnilではありません: %v", *got)
+	}
+	if got := record.DurationMS(&start, &earlier); got != nil {
+		t.Fatalf("時刻逆転がnilではありません: %v", *got)
+	}
+	if got := record.DurationMS(&start, &same); got == nil || *got != 0 {
+		t.Fatalf("同時刻の所要時間が0ではありません: %v", got)
+	}
+	if got := record.DurationMS(&start, &later); got == nil || *got != 1234 {
+		t.Fatalf("所要時間のミリ秒計算が一致しません: %v", got)
 	}
 }

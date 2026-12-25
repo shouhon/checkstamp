@@ -17,7 +17,7 @@ const helpText = `checkstamp - 検証結果と指定した入力の状態を結�
   checkstamp --version
   checkstamp list [--label <名前>] [--limit <件数>] [--json-summary]
   checkstamp status <実行ID> [<実行ID> ...] [--json | --json-summary | --json-changes]
-  checkstamp run --label <名前> [--inputs-from <実行ID>] [--input <対象> ...] [--exclude <パターン> ...] [--quiet-on-pass] [--tail-on-fail <行数>] [--json | --json-summary | --json-changes] -- <コマンド> [引数...]
+  checkstamp run --label <名前> [--inputs-from <実行ID> | --inputs-from-label <ラベル>] [--input <対象> ...] [--exclude <パターン> ...] [--quiet-on-pass] [--tail-on-fail <行数>] [--json | --json-summary | --json-changes] -- <コマンド> [引数...]
   checkstamp <run | status | list> --help / -h
 
 保存済みの実行IDを探す:
@@ -43,7 +43,7 @@ run の終了コードと出力:
   --json は子の両出力を標準エラーへ流し、標準出力へ結果JSON1件を出します。
   --json-summary は同じ出力先で、入力一覧や差分の明細を含めない短いJSON1件を出します。
   --json-changes は同じ出力先で、要約と変更の明細だけをJSON1件で返します。
-  --inputs-from <実行ID> で完了済み記録の入力・除外指定を引き継ぎ、現在の入力を再ハッシュできます。
+  --inputs-from <実行ID> / --inputs-from-label <ラベル> で完了済み記録の入力・除外指定を引き継ぎ、現在の入力を再ハッシュできます。
   --quiet-on-pass / --tail-on-fail <行数> は成功時に子の出力を抑え、失敗・中断時だけ末尾を標準エラーへ表示します。
   実行ファイル（.exe / .com）を直接起動します。スクリプトは明示的にpwshなどへ渡してください。
   Ctrl+C / Ctrl+Breakで中断を通知し、2秒後または再度の中断で子孫を終了します。
@@ -56,10 +56,10 @@ status の終了コード:
   64: 引数の誤り
   同じ作業ディレクトリから照合します。再実行や記録の書換えは行いません。
   --json は結果JSONオブジェクト1件を標準出力へ出します。
-  --json-summary は実行ID、判定、子の終了コード、変更件数、問題を短いJSONで返します。
+  --json-summary は実行ID、判定、子の終了コード、所要時間（duration_ms）、変更件数、問題を短いJSONで返します。
   --json-changes は要約に changes（実行前後）と current_changes（現在）を加えます。
   確認済みで変更がなければ []、未確認なら null です。runの現在差分は常にnullです。
-  変更件数は実行前後と現在を分け、未確認の件数や終了コードはnullです。
+  変更件数は実行前後と現在を分け、未確認の件数・終了コード・所要時間はnullです。
   JSONモードは併用・重複できません。runはどの表示でも詳細な記録を保存します。
   除外条件は通常表示と全JSONモードで確認でき、要約・変更明細ではexclusionsに返します。
   複数IDは指定順に全件を照合し、全件validの場合だけ0、unknownがあれば2、それ以外は1です。

@@ -29,7 +29,7 @@ const runMarker = "試験専用の非公開値"
 var contractChildArgs = []string{
 	"contract", "", "空白 日本語", `引用"符`, `末尾\`, `空白 末尾\`,
 	"--json", "--json-summary", "--json-changes", "--exclude", "**/__pycache__/**",
-	"--inputs-from", "--quiet-on-pass", "--tail-on-fail", "--help", "-h", "--", runMarker,
+	"--inputs-from", "--inputs-from-label", "--quiet-on-pass", "--tail-on-fail", "--help", "-h", "--", runMarker,
 }
 
 var (
@@ -97,6 +97,7 @@ type runOutput struct {
 	ChildExitCode *int               `json:"child_exit_code"`
 	StartedAt     *time.Time         `json:"started_at"`
 	FinishedAt    *time.Time         `json:"finished_at"`
+	DurationMS    *int64             `json:"duration_ms"`
 	Conditions    *record.Conditions `json:"conditions"`
 	Coverage      record.Coverage    `json:"coverage"`
 	Before, After *input.Snapshot
@@ -704,6 +705,8 @@ func TestRunInvalidArguments(t *testing.T) {
 		{"--label", runMarker, "--label", "重複", "--input", "src", "--", "program.exe"},
 		{"--label", runMarker, "--input", "src", "--json", "--json", "--", "program.exe"},
 		{"--label", runMarker, "--input", "src", "--", ""},
+		{"--label", "bad", "--inputs-from-label", runMarker + "\x00x", "--json", "--", "program.exe"},
+		{"--label", "bad", "--inputs-from", strings.Repeat("a", 32), "--inputs-from-label", runMarker, "--json", "--", "program.exe"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := cli.Run(append([]string{"run"}, args...), &stdout, &stderr)

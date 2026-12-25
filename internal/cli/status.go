@@ -28,6 +28,7 @@ type statusResult struct {
 	ChildExitCode  *int               `json:"child_exit_code"`
 	StartedAt      *time.Time         `json:"started_at"`
 	FinishedAt     *time.Time         `json:"finished_at"`
+	DurationMS     *int64             `json:"duration_ms"`
 	Conditions     *record.Conditions `json:"conditions"`
 	Coverage       record.Coverage    `json:"coverage"`
 	Before         *input.Snapshot    `json:"before"`
@@ -143,6 +144,7 @@ func checkStatus(result *statusResult) {
 	result.RecordTool = &saved.Tool
 	result.ChildExitCode = saved.ChildExitCode
 	result.StartedAt, result.FinishedAt = &saved.StartedAt, saved.FinishedAt
+	result.DurationMS = record.DurationMS(&saved.StartedAt, saved.FinishedAt)
 	result.Conditions, result.Coverage = &saved.Conditions, saved.Coverage
 	result.Before, result.After = &saved.Before, saved.After
 	result.Changes, result.Issues = saved.Changes, saved.Issues
@@ -174,7 +176,7 @@ func writeStatusJSON(stdout, stderr io.Writer, result statusResult, summary, cha
 	if summary || changes {
 		short := summaryResult{
 			SchemaVersion: result.SchemaVersion, Command: result.Command, RunID: result.RunID,
-			Status: result.Status, ChildExitCode: result.ChildExitCode,
+			Status: result.Status, ChildExitCode: result.ChildExitCode, DurationMS: result.DurationMS,
 			ChangeCount:        changeCount(result.Changes, result.After != nil),
 			CurrentChangeCount: changeCount(result.CurrentChanges, result.Current != nil), Issues: result.Issues,
 			Exclusions: exclusions(result.Before),
@@ -203,6 +205,9 @@ func writeStatusText(stdout, stderr io.Writer, result statusResult) bool {
 	fmt.Fprintf(&text, "実行ID: %s\n判定: %s（%s）\n", result.RunID, result.Status, descriptions[result.Status])
 	if result.ChildExitCode != nil {
 		fmt.Fprintf(&text, "子プロセスの終了コード: %d\n", *result.ChildExitCode)
+	}
+	if result.DurationMS != nil {
+		fmt.Fprintf(&text, "所要時間: %dms\n", *result.DurationMS)
 	}
 	if scope := exclusions(result.Before); scope != nil {
 		fmt.Fprintf(&text, "除外条件（作業ディレクトリ基準）: %q\n", scope.Patterns)

@@ -44,7 +44,7 @@ M2の内部基盤、M3の `run`・`status`、M4のWindows中断処理を実装�
 
 ## 保存と読取の失敗
 
-開始・完了とも同じ `runs` 内の固有の一時ファイルへJSONを書き、`Sync`・`Close` 後に `Root.Rename` で置換します。実行中の記録へ直接追記・切詰めをしません。使用したGo 1.27.3のWindows実装は、ハンドルを基準にした名前変更を使います（[GoのWindows実装](https://go.dev/src/os/root_windows.go)、[Microsoftのファイル名変更の仕様](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)）。電源断・機器障害に対する永続性まで保証する方式ではありません。
+開始・完了とも同じ `runs` 内の固有の一時ファイルへJSONを全量書き込み、`Sync`・`Close` 後に本番名へ公開します。開始記録は本番パスを先に0バイトで作成せず、検査済みの `runs` ハンドル直下で `NtSetInformationFile`（`FileRenameInformation`・`ReplaceIfExists = 0`）により既存記録の上書きを防ぎながら原子的に公開し、失敗・中断時に0バイトの本番記録を残しません。完了記録は `Root.Rename` で置換し、実行中の記録へ直接追記・切詰めをしません。使用したGoのWindows実装は、ハンドルを基準にした名前変更を使います（[GoのWindows実装](https://go.dev/src/os/root_windows.go)、[Microsoftのファイル名変更の仕様](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)）。電源断・機器障害に対する永続性まで保証する方式ではありません。
 
 保存先の所有情報とディレクトリの同一性を読取・保存の前後で確認します。保存先が移動・交換されていた場合、古いハンドルだけを信頼して成功を返しません。完了保存に失敗すると返す結果は `unknown` となり、取得済みの子の終了コードは保持します。置換前の失敗では開始済みの記録を残します。
 
@@ -67,9 +67,9 @@ M2の内部基盤、M3の `run`・`status`、M4のWindows中断処理を実装�
 
 ## 実行と中断
 
-`run --label <名前> [--inputs-from <実行ID>] [--input <対象> ...] [--exclude <パターン> ...] [--quiet-on-pass] [--tail-on-fail <行数>] [--json | --json-summary | --json-changes] -- <実行ファイル> [引数...]` を受け付けます。空でないラベル、1件以上の `--input` または `--inputs-from`、区切りの `--` とコマンドが必須です。ラベル・`--inputs-from`・`--quiet-on-pass`・`--tail-on-fail` の重複、JSONモードの重複・併用、未知のオプションは拒否します。区切り以降の空文字やJSONモード、`--exclude`・`--inputs-from`・`--quiet-on-pass`・`--tail-on-fail` などは子の引数のまま渡します。
+`run --label <名前> [--inputs-from <実行ID> | --inputs-from-label <ラベル>] [--input <対象> ...] [--exclude <パターン> ...] [--quiet-on-pass] [--tail-on-fail <行数>] [--json | --json-summary | --json-changes] -- <実行ファイル> [引数...]` を受け付けます。空でないラベル、1件以上の `--input` または `--inputs-from` / `--inputs-from-label`、区切りの `--` とコマンドが必須です。ラベル・`--inputs-from`・`--inputs-from-label`・`--quiet-on-pass`・`--tail-on-fail` の重複、`--inputs-from` と `--inputs-from-label` の同時指定、JSONモードの重複・併用、未知のオプションは拒否します。区切り以降の空文字やJSONモード、`--exclude`・`--inputs-from`・`--inputs-from-label`・`--quiet-on-pass`・`--tail-on-fail` などは子の引数のまま渡します。
 
-`--inputs-from <実行ID>` は同じ作業ディレクトリの専用保存先を読み取り専用で開き、完了済みの記録から `before.inputs` と `before.exclude_patterns` だけを読み取ります（形式1の記録も明示除外なしとして引き継げます）。追加の `--input`・`--exclude` と併用でき、必ず現在のディスクから再収集・再ハッシュします。不正なIDや不正な除外条件は64、保存先未作成・不存在・未完了・破損・未知形式・読取不能は子を起動せず `inputs_from_unavailable`・終了コード125とし、保存先を新規作成しません。引き継いだ入力の収集に失敗した場合は、`--inputs-from で引き継いだ入力` と示し、追加の `--input` の番号と区別します。
+`--inputs-from <実行ID>` と `--inputs-from-label <ラベル>` は同じ作業ディレクトリの専用保存先を読み取り専用で開き、完了済みの記録から `before.inputs` と `before.exclude_patterns` だけを読み取ります（形式1の記録も明示除外なしとして引き継げます）。追加の `--input`・`--exclude` と併用でき、必ず現在のディスクから再収集・再ハッシュします。`--inputs-from-label` は指定ラベル（完全一致）の開始日時が最も新しい記録を選び、該当ラベルが存在しない場合、最新記録が未完了の場合、または保存先にラベルを確認できない破損・未対応・読取不能・名前不正の記録がある場合は古い記録へフォールバックせず起動前に停止します。不正な指定や不正な除外条件は64、保存先未作成・不存在・未完了・破損・未知形式・読取不能は子を起動せず `inputs_from_unavailable`・終了コード125とし、保存先を新規作成しません。引き継いだ入力の収集に失敗した場合は、指定元のオプションに応じて `--inputs-from で引き継いだ入力` または `--inputs-from-label で引き継いだ入力` と示し、追加の `--input` の番号と区別します。
 
 `--quiet-on-pass` または `--tail-on-fail <行数>`（1～1000行、単独の `--quiet-on-pass` は既定80行）を指定すると、子の標準出力・標準エラーを固定上限（256KiB）のリングバッファへ吸い上げながら実行します。子が終了コード0で中断や終了確認失敗なく終了したときは子の出力を表示せず、失敗・中断・終了確認失敗時だけ末尾の指定行数を標準エラーへ出力します。行数またはバイト上限で省略した場合は固定の通知を標準エラーへ添えます。子の出力は記録やJSONへ保存しません。
 
@@ -114,7 +114,7 @@ Windowsの[プロセス作成属性](https://learn.microsoft.com/en-us/windows/w
 
 ## 短いJSON出力
 
-`run` と単一IDの `status` の `--json-summary` は次の8項目を返します。明示除外がある場合だけ、作業ディレクトリ基準であることと正規化済みパターンを `exclusions: {"base":"working_directory","patterns":[...]}` に加えます。詳細な入力一覧・差分は保存記録に保持します。要約と他のJSONモードを併用した引数エラーでは要約を返します。
+`run` と単一IDの `status` の `--json-summary` は次の9項目を返します。明示除外がある場合だけ、作業ディレクトリ基準であることと正規化済みパターンを `exclusions: {"base":"working_directory","patterns":[...]}` に加えます。詳細な入力一覧・差分は保存記録に保持します。要約と他のJSONモードを併用した引数エラーでは要約を返します。
 
 | 項目 | 内容 |
 | --- | --- |
@@ -123,6 +123,7 @@ Windowsの[プロセス作成属性](https://learn.microsoft.com/en-us/windows/w
 | `run_id` | 実行ID。未発行や不正な引数の場合は空文字 |
 | `status` | 詳細出力と同じ判定 |
 | `child_exit_code` | 取得した子の終了コード。未取得は `null` |
+| `duration_ms` | 開始日時と終了日時から算出したミリ秒単位の実行所要時間。未完了・未取得・時刻逆転時は `null` |
 | `change_count` | 実行前後の変更件数。終了時の一覧を取得できなければ `null` |
 | `current_change_count` | 最後の記録から現在への変更件数。現在の一覧が未確認、または `run` なら `null` |
 | `issues` | 詳細出力と同じ問題の識別子・日本語の説明。空でも配列 |

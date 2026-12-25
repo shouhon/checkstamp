@@ -146,7 +146,7 @@ func writeListText(stdout, stderr io.Writer, result listResult) bool {
 		fmt.Fprintln(&text, "表示対象の記録はありません。")
 	}
 	for _, run := range result.Runs {
-		label, started, finished, status, exit := "未取得", "未取得", "未取得", "未取得", "未取得"
+		label, started, finished, duration, status, exit := "未取得", "未取得", "未取得", "未取得", "未取得", "未取得"
 		if run.Label != nil {
 			label = strconv.Quote(*run.Label)
 		}
@@ -156,13 +156,16 @@ func writeListText(stdout, stderr io.Writer, result listResult) bool {
 		if run.FinishedAt != nil {
 			finished = run.FinishedAt.Format(time.RFC3339Nano)
 		}
+		if run.DurationMS != nil {
+			duration = fmt.Sprintf("%dms", *run.DurationMS)
+		}
 		if run.RecordedStatus != nil {
 			status = *run.RecordedStatus
 		}
 		if run.ChildExitCode != nil {
 			exit = strconv.Itoa(*run.ChildExitCode)
 		}
-		fmt.Fprintf(&text, "実行ID: %s\n  ラベル: %s / 開始日時（UTC）: %s / 終了日時（UTC）: %s / 保存時の判定: %s / 子の終了コード: %s\n", run.RunID, label, started, finished, status, exit)
+		fmt.Fprintf(&text, "実行ID: %s\n  ラベル: %s / 開始日時（UTC）: %s / 終了日時（UTC）: %s / 所要時間: %s / 保存時の判定: %s / 子の終了コード: %s\n", run.RunID, label, started, finished, duration, status, exit)
 		for _, issue := range run.Issues {
 			fmt.Fprintf(&text, "  確認事項: %s\n", issue.Description)
 		}

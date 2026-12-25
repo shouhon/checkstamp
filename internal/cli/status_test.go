@@ -36,6 +36,7 @@ type statusOutput struct {
 	ChildExitCode  *int               `json:"child_exit_code"`
 	StartedAt      *time.Time         `json:"started_at"`
 	FinishedAt     *time.Time         `json:"finished_at"`
+	DurationMS     *int64             `json:"duration_ms"`
 	Conditions     *record.Conditions `json:"conditions"`
 	Coverage       record.Coverage    `json:"coverage"`
 	Before         *input.Snapshot    `json:"before"`

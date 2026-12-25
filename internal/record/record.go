@@ -20,14 +20,16 @@ import (
 const SchemaVersion = 2
 
 var (
-	ErrCorrupt    = errors.New("記録が破損しているか、必要な情報が不足しています。")
-	ErrSchema     = errors.New("この保存形式の版には対応していません。")
-	ErrIncomplete = errors.New("実行の完了が記録されていません。")
-	ErrRead       = errors.New("記録を読み取れませんでした。")
-	ErrWrite      = errors.New("記録を保存できませんでした。")
-	ErrOwnership  = errors.New(".checkstamp をcheckstamp専用の保存先として確認できませんでした。")
-	ErrID         = errors.New("実行IDの形式が正しくありません。")
-	ErrNoStorage  = errors.New("記録先はまだ作成されていません。")
+	ErrCorrupt         = errors.New("記録が破損しているか、必要な情報が不足しています。")
+	ErrSchema          = errors.New("この保存形式の版には対応していません。")
+	ErrIncomplete      = errors.New("実行の完了が記録されていません。")
+	ErrRead            = errors.New("記録を読み取れませんでした。")
+	ErrWrite           = errors.New("記録を保存できませんでした。")
+	ErrOwnership       = errors.New(".checkstamp をcheckstamp専用の保存先として確認できませんでした。")
+	ErrID              = errors.New("実行IDの形式が正しくありません。")
+	ErrNoStorage       = errors.New("記録先はまだ作成されていません。")
+	ErrLabelNotFound   = errors.New("指定したラベルの記録が見つかりませんでした。")
+	ErrLatestAmbiguous = errors.New("保存先に破損・未対応・読取不能または名前不正の記録があるため、最新の記録を安全に特定できません。")
 )
 
 // Tool は記録を作成した製品名と版番号を表す。
@@ -87,6 +89,20 @@ func HashArguments(args []string) string {
 	data, _ := json.Marshal(args)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// DurationMS は開始日時と終了日時からミリ秒単位の実行所要時間を返す。
+// どちらかが未取得、または終了日時が開始日時より前の場合はnilを返す。
+func DurationMS(startedAt, finishedAt *time.Time) *int64 {
+	if startedAt == nil || finishedAt == nil || startedAt.IsZero() || finishedAt.IsZero() {
+		return nil
+	}
+	delta := finishedAt.Sub(*startedAt)
+	if delta < 0 {
+		return nil
+	}
+	ms := delta.Milliseconds()
+	return &ms
 }
 
 // CoverageLimits は保存を省略する情報と、この形式では確認できない条件を返す。

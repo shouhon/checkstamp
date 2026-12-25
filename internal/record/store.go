@@ -192,15 +192,8 @@ func (s *Store) Start(label, executable string, args []string, before input.Snap
 	if err := validate(r); err != nil {
 		return nil, err
 	}
-	// O_EXCLでこの実行だけが使う名前を確保する。強制終了時の空ファイルも成功にはならない。
-	f, err := workspace.OpenFile(s.root, id+".json", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return nil, failure(ErrWriteFile, "create_record", err)
-	}
-	if err := f.Close(); err != nil {
-		return nil, failure(ErrWriteFile, "create_record", err)
-	}
-	if err := s.write(r); err != nil {
+	// 本番パスを先に0バイトで作成せず、一時ファイルへ全量保存してから排他的に公開する。
+	if err := s.write(r, true); err != nil {
 		return nil, err
 	}
 	return &Run{store: s, record: r}, nil
@@ -230,7 +223,7 @@ func (r *Run) Complete(exitCode int, after *input.Snapshot, interrupted bool) (R
 	if err := validate(next); err != nil {
 		return Record{}, err
 	}
-	if err := r.store.write(next); err != nil {
+	if err := r.store.write(next, false); err != nil {
 		next.Status = "unknown"
 		next.Issues = append(next.Issues, StorageIssue("record_write_failed", "完了記録を保存できませんでした。", err))
 		return next, err
@@ -239,7 +232,7 @@ func (r *Run) Complete(exitCode int, after *input.Snapshot, interrupted bool) (R
 	return next, nil
 }
 
-func (s *Store) write(r Record) error {
+func (s *Store) write(r Record, createOnly bool) error {
 	if err := s.checkLocation(ErrWriteLocation); err != nil {
 		return err
 	}
@@ -252,18 +245,36 @@ func (s *Store) write(r Record) error {
 		return err
 	}
 	name := "." + r.RunID + "-" + suffix + ".tmp"
+	createOp := "write_record"
+	if createOnly {
+		createOp = "create_record"
+	}
 	f, err := workspace.OpenFile(s.root, name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return failure(ErrWriteFile, "write_record", err)
+		return failure(ErrWriteFile, createOp, err)
 	}
 	defer s.root.Remove(name)
 	_, writeErr := f.Write(data)
 	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
 		return failure(ErrWriteFile, "write_record", err)
 	}
-	// 同じディレクトリ内で名前を置換し、読取側へ書きかけのJSONを公開しない。
-	if err := s.root.Rename(name, r.RunID+".json"); err != nil {
-		return failure(ErrWriteFile, "replace_record", err)
+	target := r.RunID + ".json"
+	if createOnly {
+		// 既存記録を上書きしない名前変更で、全量保存済みの記録だけを原子的に公開する。
+		dir, err := s.checkedRuns(ErrWriteLocation)
+		if err != nil {
+			return err
+		}
+		renameErr := renameExclusive(dir, name, target)
+		dir.Close()
+		if renameErr != nil {
+			return failure(ErrWriteFile, "create_record", renameErr)
+		}
+	} else {
+		// 同じディレクトリ内で名前を置換し、読取側へ書きかけのJSONを公開しない。
+		if err := s.root.Rename(name, target); err != nil {
+			return failure(ErrWriteFile, "replace_record", err)
+		}
 	}
 	return s.checkLocation(ErrWriteLocation)
 }

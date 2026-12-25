@@ -17,6 +17,7 @@ type summaryOutput struct {
 	RunID              string         `json:"run_id"`
 	Status             string         `json:"status"`
 	ChildExitCode      *int           `json:"child_exit_code"`
+	DurationMS         *int64         `json:"duration_ms"`
 	ChangeCount        *int           `json:"change_count"`
 	CurrentChangeCount *int           `json:"current_change_count"`
 	Issues             []record.Issue `json:"issues"`
@@ -39,7 +40,7 @@ func decodeSummary(t *testing.T, output string) summaryOutput {
 		t.Fatal("要約の標準出力がJSONオブジェクト1件ではありません")
 	}
 	var fields map[string]json.RawMessage
-	wantFields := 8
+	wantFields := 9
 	if result.Exclusions != nil {
 		wantFields++
 	}
@@ -73,7 +74,7 @@ func TestSummaryInvalidArguments(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := cli.Run(args, &stdout, &stderr)
 		result := decodeSummary(t, stdout.String())
-		if code != 64 || result.Status != "invalid_arguments" || result.RunID != "" || result.ChildExitCode != nil || result.ChangeCount != nil || result.CurrentChangeCount != nil || len(result.Issues) != 1 || result.Issues[0].Code != "invalid_arguments" {
+		if code != 64 || result.Status != "invalid_arguments" || result.RunID != "" || result.ChildExitCode != nil || result.DurationMS != nil || result.ChangeCount != nil || result.CurrentChangeCount != nil || len(result.Issues) != 1 || result.Issues[0].Code != "invalid_arguments" {
 			t.Fatal("要約の引数エラーで終了コード・未確認の値・問題が失われています")
 		}
 		if strings.Contains(stderr.String(), runMarker) {
